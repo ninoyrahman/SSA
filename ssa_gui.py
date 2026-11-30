@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 import test_maneuvers
+import test_orbit_det
 import test_propagate
 import test_util
 
@@ -39,12 +40,14 @@ class TestGUI:
         self.test_groups = {
             "Util": self._get_tests(test_util),
             "Maneuvers": self._get_tests(test_maneuvers),
+            "Orbit Determination": self._get_tests(test_orbit_det),
             "Propagate": self._get_tests(test_propagate),
         }
         action_menu = tk.Menu(menu_bar, tearoff=False)
         action_suites = (
             ("Util", "Util"),
             ("Maneuver", "Maneuvers"),
+            ("Orbit Determination", "Orbit Determination"),
             ("Propagate", "Propagate"),
         )
         for menu_label, suite_name in action_suites:
