@@ -1,9 +1,12 @@
 import math
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation, PillowWriter
 
+from util import coe_to_rv, rv_to_coe
 from util_orbit_det import (
     gibbs,
     herrick_gibbs,
@@ -12,6 +15,106 @@ from util_orbit_det import (
     lambert_minimum_energy,
     lambert_universal,
 )
+
+
+def plot_orbit_transfer(r0, v0, r, v, mu, root=None):
+    """Plot the conic arc from ``(r0, v0)`` toward ``r`` and endpoint vectors.
+
+    Position vectors are shown from the origin. Velocity vectors are anchored
+    at their corresponding positions and scaled to fit the position plot.
+    Prompts for a GIF output path and saves a fixed-camera animation there.
+    When called from the SSA GUI, displays the GIF in its Preview tab. The returned
+    ``(fig, ax)`` can be further customized by the caller. All input vectors
+    and ``mu`` must use consistent units.
+    """
+    r0, v0, r, v = (np.asarray(vector, dtype=float) for vector in (r0, v0, r, v))
+    if any(vector.shape != (3,) for vector in (r0, v0, r, v)):
+        raise ValueError("r0, v0, r, and v must each be 3-vectors")
+    if not all(np.isfinite(vector).all() for vector in (r0, v0, r, v)):
+        raise ValueError("r0, v0, r, and v must contain only finite values")
+    if not np.isfinite(mu) or mu <= 0:
+        raise ValueError("mu must be finite and positive")
+
+    a, p, e, inc, raan, argp, nu0 = rv_to_coe(r0, v0, mu)
+    _a_end, _p_end, _e_end, _inc_end, _raan_end, _argp_end, nu_end = rv_to_coe(
+        r, v, mu
+    )
+    delta_nu = (nu_end - nu0) % (2 * math.pi)
+    if np.linalg.norm(r - r0) < 1e-10:
+        delta_nu = 0.0
+    anomalies = np.linspace(nu0, nu0 + delta_nu, 300)
+    orbit = np.asarray([
+        coe_to_rv(p, e, inc, raan, argp, nu, mu)[0] for nu in anomalies
+    ])
+
+    fig = plt.figure()
+    ax = fig.add_subplot(111, projection="3d")
+    orbit_line, = ax.plot([], [], [], color="tab:blue", linewidth=2,
+                          label="Orbit arc")
+    ax.scatter(*r0, color="tab:green", s=45, label="r0")
+    ax.scatter(*r, color="tab:red", s=45, label="r")
+    ax.quiver(0, 0, 0, *r0, color="tab:green", arrow_length_ratio=0.06)
+    ax.quiver(0, 0, 0, *r, color="tab:red", arrow_length_ratio=0.06)
+
+    velocity_scale = 0.2 * max(np.linalg.norm(r0), np.linalg.norm(r)) / max(
+        np.linalg.norm(v0), np.linalg.norm(v)
+    )
+    ax.quiver(*r0, *(v0 * velocity_scale), color="tab:orange",
+              arrow_length_ratio=0.12, label="v0 (scaled)")
+    ax.quiver(*r, *(v * velocity_scale), color="tab:purple",
+              arrow_length_ratio=0.12, label="v (scaled)")
+
+    extent = 1.1 * max(float(np.max(np.abs(orbit))),
+                       float(np.max(np.abs(r0))), float(np.max(np.abs(r))))
+    ax.set_xlim(-extent, extent)
+    ax.set_ylim(-extent, extent)
+    ax.set_zlim(-extent, extent)
+    ax.set_box_aspect((1, 1, 1))
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+    ax.set_zlabel("z")
+    ax.set_title("Orbit transfer arc and endpoint vectors")
+    ax.legend()
+    ax.view_init(elev=25, azim=-60)
+
+    def reveal_orbit(frame):
+        end = max(2, int((frame + 1) * len(orbit) / 36))
+        visible_orbit = orbit[:end]
+        orbit_line.set_data(visible_orbit[:, 0], visible_orbit[:, 1])
+        orbit_line.set_3d_properties(visible_orbit[:, 2])
+        return (orbit_line,)
+
+    animation = FuncAnimation(
+        fig,
+        reveal_orbit,
+        frames=36,
+        interval=100,
+        blit=False,
+    )
+    owns_dialog_root = root is None
+    dialog_root = tk.Tk() if owns_dialog_root else root
+    if owns_dialog_root:
+        dialog_root.withdraw()
+    try:
+        gif_path = filedialog.asksaveasfilename(
+            parent=dialog_root,
+            title="Save orbit transfer GIF",
+            defaultextension=".gif",
+            filetypes=(("GIF animation", "*.gif"),),
+        )
+    finally:
+        if owns_dialog_root:
+            dialog_root.destroy()
+    if gif_path:
+        if not gif_path.lower().endswith(".gif"):
+            gif_path += ".gif"
+        animation.save(gif_path, writer=PillowWriter(fps=10))
+        gui = getattr(root, "_ssa_test_gui", None) if root is not None else None
+        if gui is not None:
+            gui.preview_gif(gif_path)
+        else:
+            plt.show()
+    return fig, ax
 
 
 def _input_dialog(root, title, fields):
@@ -169,6 +272,7 @@ def test_lambert_minimum_energy(r0=None, r=None, delta_t=None, tm=None,
     _, _, _, _, v0, velocity = lambert_minimum_energy(
         r0, r, mu, long_way=(tm == -1)
     )
+    plot_orbit_transfer(r0, v0, r, velocity, mu, root)
 
     return v0, velocity
 
@@ -180,6 +284,7 @@ def test_lambert_gauss(r0=None, r=None, delta_t=None, tm=None, mu=None,
         return None
     r0, r, delta_t, tm, mu = inputs
     v0, velocity = lambert_gauss(r0, r, delta_t, tm, mu)
+    plot_orbit_transfer(r0, v0, r, velocity, mu, root)
 
     return v0, velocity
 
@@ -191,6 +296,7 @@ def test_lambert_universal(r0=None, r=None, delta_t=None, tm=None, mu=None,
         return None
     r0, r, delta_t, tm, mu = inputs
     v0, velocity = lambert_universal(r0, r, delta_t, tm, mu)
+    plot_orbit_transfer(r0, v0, r, velocity, mu, root)
 
     return v0, velocity
 
@@ -202,5 +308,6 @@ def test_lambert_battin(r0=None, r=None, delta_t=None, tm=None, mu=None,
         return None
     r0, r, delta_t, tm, mu = inputs
     v0, velocity = lambert_battin(r0, r, delta_t, tm, mu)
+    plot_orbit_transfer(r0, v0, r, velocity, mu, root)
 
     return v0, velocity

@@ -18,6 +18,7 @@ import test_util
 class TestGUI:
     def __init__(self, root):
         self.root = root
+        root._ssa_test_gui = self
         self.root.title("SSA Test Runner")
         self.root.geometry("800x520")
         self.gif_path = None
@@ -129,6 +130,9 @@ class TestGUI:
         if not path:
             return
 
+        self.preview_gif(path)
+
+    def preview_gif(self, path):
         try:
             image = Image.open(path)
             if image.format != "GIF":
