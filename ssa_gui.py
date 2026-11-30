@@ -212,7 +212,9 @@ class TestGUI:
         try:
             with contextlib.redirect_stdout(captured_output), \
                     contextlib.redirect_stderr(captured_output):
-                if "root" in inspect.signature(function).parameters:
+                if function is test_orbit_det.test_gibbs:
+                    result = function(root=self.root)
+                elif "root" in inspect.signature(function).parameters:
                     result = function(root=self.root)
                 else:
                     result = function()
@@ -222,9 +224,19 @@ class TestGUI:
                 self._write_output(output)
                 if not output.endswith("\n"):
                     self._write_output("\n")
+        interactive_tests = (test_orbit_det.test_gibbs,
+                             test_orbit_det.test_herrick_gibbs,
+                             test_orbit_det.test_lambert_minimum_energy,
+                             test_orbit_det.test_lambert_gauss,
+                             test_orbit_det.test_lambert_universal,
+                             test_orbit_det.test_lambert_battin)
+        if function in interactive_tests and result is None:
+            self._write_output(f"CANCELLED {name}\n")
+            return False
         self._write_output(f"PASS {name}\n")
         if result is not None:
             self._write_output(f"  Result: {result}\n")
+        return True
 
     def run_named_test(self, suite, test_name):
         self.output_tabs.select(0)
@@ -241,15 +253,19 @@ class TestGUI:
 
         if selected == "All tests":
             failures = []
+            cancelled = []
             for name, function in tests.items():
                 try:
-                    self._run_one(name, function)
+                    if self._run_one(name, function) is False:
+                        cancelled.append(name)
                 except Exception as exc:
                     failures.append(name)
                     self._write_output(f"FAIL {name}: {exc}\n")
                     self._write_output(traceback.format_exc())
-            passed = len(tests) - len(failures)
+            passed = len(tests) - len(failures) - len(cancelled)
             self._write_output(f"{passed}/{len(tests)} tests passed.\n")
+            if cancelled:
+                self._write_output(f"Cancelled: {', '.join(cancelled)}\n")
         else:
             try:
                 self._run_one(selected, tests[selected])
