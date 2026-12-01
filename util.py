@@ -1,5 +1,7 @@
 import math
 
+import numpy as np
+
 
 CANONICAL_EARTH_RADIUS_KM = 6378.137
 CANONICAL_EARTH_MU_KM3_S2 = 398600.4418
@@ -209,11 +211,11 @@ def kepler_universal(r0, v0, delta_t, mu, tolerance=1e-6, max_iterations=1000):
     c2, c3 = find_c2_c3(z)
     f = 1 - chi**2/rmag*c2
     g = delta_t - chi**3/math.sqrt(mu)*c3
-    r = tuple(f*r0[i] + g*v0[i] for i in range(3))
+    r = np.array([f*r0[i] + g*v0[i] for i in range(3)])
     rmag_new = mag(r)
     fdot = math.sqrt(mu)/(rmag_new*rmag)*(alpha*chi**3*c3-chi)
     gdot = 1 - chi**2/rmag_new*c2
-    v = tuple(fdot*r0[i] + gdot*v0[i] for i in range(3))
+    v = np.array([fdot*r0[i] + gdot*v0[i] for i in range(3)])
     return r, v
 
 
@@ -297,8 +299,8 @@ def coe_to_rv(p, e, inc, raan, argp, nu, mu, *, u=None,
         (sO*cw + cO*sw*ci, -sO*sw + cO*cw*ci, -cO*si),
         (sw*si, cw*si, ci),
     )
-    r = tuple(sum(rot[i][j] * rp[j] for j in range(3)) for i in range(3))
-    v = tuple(sum(rot[i][j] * vp[j] for j in range(3)) for i in range(3))
+    r = np.array([sum(rot[i][j] * rp[j] for j in range(3)) for i in range(3)])
+    v = np.array([sum(rot[i][j] * vp[j] for j in range(3)) for i in range(3)])
     return r, v
 
 

@@ -295,7 +295,7 @@ def test_lambert_universal(r0=None, r=None, delta_t=None, tm=None, mu=None,
     if inputs is None:
         return None
     r0, r, delta_t, tm, mu = inputs
-    v0, velocity = lambert_universal(r0, r, delta_t, tm, mu)
+    v0, velocity, convergence = lambert_universal(r0, r, delta_t, tm, mu)
     plot_orbit_transfer(r0, v0, r, velocity, mu, root)
 
     return v0, velocity

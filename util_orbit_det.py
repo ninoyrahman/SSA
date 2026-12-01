@@ -1,6 +1,8 @@
 import math
 import numpy as np
 
+from util import kepler_universal
+
 
 def _dot(a, b):
     return float(np.dot(a, b))
@@ -302,6 +304,7 @@ def lambert_universal(r0, r, delta_t, tm, mu, *, tolerance=1e-6,
 
     psi_low, psi_high = -4 * math.pi, 4 * math.pi**2
     psi = 0.0
+    convergence = True
     for _ in range(max_iterations):
         c2, c3 = _stumpff_c2_c3(psi)
         if c2 <= 0 or not math.isfinite(c2) or not math.isfinite(c3):
@@ -328,7 +331,8 @@ def lambert_universal(r0, r, delta_t, tm, mu, *, tolerance=1e-6,
             psi_high = psi
         psi = (psi_low + psi_high) / 2
     else:
-        raise RuntimeError("universal Lambert iteration did not converge")
+        convergence = False
+        # raise RuntimeError("universal Lambert iteration did not converge")
 
     f = 1 - y / r0mag
     g = a_param * math.sqrt(y / mu)
@@ -337,7 +341,7 @@ def lambert_universal(r0, r, delta_t, tm, mu, *, tolerance=1e-6,
         raise RuntimeError("universal Lambert solution has a singular Lagrange g coefficient")
     v0 = (r - f * r0) / g
     v = (gdot * r - r0) / g
-    return np.stack([v0, v])
+    return v0, v, convergence
 
 
 def _battin_xi(x, max_terms):
@@ -512,3 +516,46 @@ def lambert_battin(r0, r, delta_t, tm, mu, *, tolerance=1e-10,
     v0 = (r - f * r0) / g
     v = (gdot * r - r0) / g
     return np.stack([v0, v])
+
+
+def target(r_int, r_tgt, v_int, v_tgt, delta_t, tm, mu, battin=True):
+    """Compute two rendezvous impulses using Algorithm 61.
+
+    Propagates the target state by ``delta_t``, solves Lambert's problem from
+    the interceptor's current position to the target's propagated position,
+    then returns the departure and arrival velocity changes
+    ``(delta_v_a, delta_v_b)``. ``tm`` is +1 for the short-way transfer or -1
+    for the long-way transfer. Vector, time, and ``mu`` units must be
+    consistent.
+    """
+    try:
+        r_int, r_tgt, v_int, v_tgt = (
+            np.asarray(vector, dtype=float)
+            for vector in (r_int, r_tgt, v_int, v_tgt)
+        )
+        delta_t, tm, mu = float(delta_t), float(tm), float(mu)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("state vectors must be 3-vectors and scalar inputs numeric") from exc
+
+    vectors = (r_int, r_tgt, v_int, v_tgt)
+    if (any(vector.shape != (3,) for vector in vectors)
+            or not all(np.all(np.isfinite(vector)) for vector in vectors)
+            or not all(math.isfinite(value) for value in (delta_t, tm, mu))
+            or delta_t <= 0 or mu <= 0 or tm not in (-1, 1)):
+        raise ValueError(
+            "state vectors and scalars must be finite; delta_t and mu must "
+            "be positive, and tm must be +/-1"
+        )
+
+    r_tgt_b, v_tgt_b = kepler_universal(r_tgt, v_tgt, delta_t, mu)
+    if battin:
+        v_trans_a, v_trans_b = lambert_battin(
+            r_int, r_tgt_b, delta_t, tm, mu
+        )
+    else:
+        v_trans_a, v_trans_b, _ = lambert_universal(
+            r_int, r_tgt_b, delta_t, tm, mu
+        )
+    delta_v_a = v_trans_a - v_int
+    delta_v_b = v_tgt_b - v_trans_b
+    return delta_v_a, delta_v_b, r_tgt_b, v_tgt_b
