@@ -142,8 +142,10 @@ def get_orbital_parameters(epoch, icrf=False):
 
     return elements
 
-def orbital_data(icrf=False):
-    orbital_data = get_orbital_parameters("2026-12-01 00:00", icrf=icrf)
+def orbital_data(epoch="2026-12-01 00:00", icrf=False):
+    print('epoch = ', epoch)
+    print('icrf = ', icrf)
+    orbital_data = get_orbital_parameters(epoch, icrf=icrf)
 
     earth = orbital_data['Earth']
     mars = orbital_data['Mars']
