@@ -2,6 +2,27 @@ import math
 import numpy as np
 
 from util import kepler_universal
+EARTH_RADIUS_KM = 6378.137
+H_200 = 200 # km
+
+class object():
+
+    def __init__(self, a=EARTH_RADIUS_KM+H_200, e=0.0, i=0.0, raan=0.0, argw=0.0, nu=0.0):
+        self.set_param(a, e, i, raan, argw, nu)
+        return
+
+    def set_param(self, a=EARTH_RADIUS_KM+H_200, e=0.0, i=0.0, raan=0.0, argw=0.0, nu=0.0):
+        self.a = a
+        self.e = e
+        self.i = i
+        self.raan = raan
+        self.argw = argw
+        self.nu = nu
+        self.p = self.a*(1-self.e**2)
+        return
+
+    def get_param(self):
+        return self.a, self.e, self.i, self.raan, self.argw, self.nu
 
 
 def _dot(a, b):
