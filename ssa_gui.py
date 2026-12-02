@@ -13,6 +13,8 @@ import test_maneuvers
 import test_orbit_det
 import test_propagate
 import test_util
+from lunar_transfer import lunar_transfer_gui
+from mars_transfer import mars_transfer_gui
 
 
 class TestGUI:
@@ -27,11 +29,12 @@ class TestGUI:
         self.gif_photo = None
         self.gif_duration = 100
         self.gif_after_id = None
+        self.gif_animated = False
 
         menu_bar = tk.Menu(root)
         file_menu = tk.Menu(menu_bar, tearoff=False)
         file_menu.add_command(
-            label="Open GIF...",
+            label="Open image...",
             command=self.open_gif,
             accelerator="Ctrl+O",
         )
@@ -67,6 +70,17 @@ class TestGUI:
                 )
             action_menu.add_cascade(label=menu_label, menu=suite_menu)
         menu_bar.add_cascade(label="Action", menu=action_menu)
+
+        optimize_menu = tk.Menu(menu_bar, tearoff=False)
+        optimize_menu.add_command(
+            label="lunar_transfer",
+            command=lambda: self.run_transfer_gui("Lunar transfer", lunar_transfer_gui),
+        )
+        optimize_menu.add_command(
+            label="mars_transfer",
+            command=lambda: self.run_transfer_gui("Mars transfer", mars_transfer_gui),
+        )
+        menu_bar.add_cascade(label="Optimize", menu=optimize_menu)
 
         self.suite_selection = tk.StringVar(value="Util")
         self.test_selection = tk.StringVar()
@@ -121,26 +135,57 @@ class TestGUI:
         self.output.see(tk.END)
         self.output.configure(state=tk.DISABLED)
 
+    def run_transfer_gui(self, title, function):
+        self.output_tabs.select(0)
+        self._write_output(f"\n> {title}\n")
+        self.root.update_idletasks()
+        captured_output = io.StringIO()
+        result = None
+        try:
+            with contextlib.redirect_stdout(captured_output), \
+                    contextlib.redirect_stderr(captured_output):
+                result = function(root=self.root)
+        except Exception:
+            traceback.print_exc(file=captured_output)
+        output = captured_output.getvalue()
+        if output:
+            self._write_output(output)
+            if not output.endswith("\n"):
+                self._write_output("\n")
+        if result is not None:
+            names = ("dv0", "dv", "theta")
+            self._write_output("Result arrays:\n")
+            for name, array in zip(names, result):
+                self._write_output(
+                    f"  {name}: shape={array.shape}, min={array.min():.6g}, "
+                    f"max={array.max():.6g}\n"
+                )
+
     def open_gif(self):
         path = filedialog.askopenfilename(
             parent=self.root,
-            title="Open GIF animation",
-            filetypes=(("GIF files", "*.gif"),),
+            title="Open image",
+            filetypes=(
+                ("Image files", "*.jpg *.jpeg *.png *.gif"),
+                ("JPEG files", "*.jpg *.jpeg"),
+                ("PNG files", "*.png"),
+                ("GIF files", "*.gif"),
+            ),
         )
         if not path:
             return
 
-        self.preview_gif(path)
+        self.preview_image(path)
 
-    def preview_gif(self, path):
+    def preview_image(self, path):
         try:
             image = Image.open(path)
-            if image.format != "GIF":
+            if image.format not in ("GIF", "JPEG", "PNG"):
                 image.close()
-                raise ValueError("The selected file is not a GIF image.")
+                raise ValueError("The selected file is not a supported image.")
         except (OSError, ValueError) as exc:
             messagebox.showerror(
-                "Could not open GIF", str(exc), parent=self.root
+                "Could not open image", str(exc), parent=self.root
             )
             return
 
@@ -149,13 +194,15 @@ class TestGUI:
         self.gif_source = image
         self.gif_path = path
         self.gif_frame = 0
+        self.gif_animated = image.format == "GIF" and getattr(image, "n_frames", 1) > 1
         self.gif_canvas.delete("all")
         if self.gif_after_id is not None:
             self.root.after_cancel(self.gif_after_id)
             self.gif_after_id = None
         if self._show_gif_frame():
             self.output_tabs.select(self.gif_preview_frame)
-            self._animate_gif()
+            if self.gif_animated:
+                self._animate_gif()
 
     def _show_gif_frame(self):
         try:
@@ -202,11 +249,11 @@ class TestGUI:
             self._show_gif_frame()
 
     def _animate_gif(self):
-        if not self.gif_path:
+        if not self.gif_path or not self.gif_animated:
             return
         self.gif_frame += 1
         self._show_gif_frame()
-        if self.gif_path:
+        if self.gif_path and self.gif_animated:
             self.gif_after_id = self.root.after(
                 self.gif_duration, self._animate_gif
             )
