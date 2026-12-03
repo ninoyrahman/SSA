@@ -1,6 +1,4 @@
 import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib as mpl
 from datetime import datetime, timedelta
 
 import util as ut
@@ -277,52 +275,32 @@ def lunar_transfer_gui(
             print(transfer.moon.get_param())
             result["value"] = transfer.optimize(tm=1 if tm_var.get().startswith("Short") else -1)
             window.withdraw()
-            save_path = filedialog.asksaveasfilename(
+            csv_path = filedialog.asksaveasfilename(
                 parent=window,
-                title="Save optimization plot",
-                defaultextension=".jpg",
-                filetypes=(("JPEG image", "*.jpg"), ("All files", "*.*")),
+                title="Save lunar transfer results",
+                defaultextension=".csv",
+                filetypes=(("CSV file", "*.csv"), ("All files", "*.*")),
             )
-            if save_path:
+            if csv_path:
                 dv0, dv, theta = result["value"]
-                mpl.rcParams['figure.figsize'] = 12, 6
-                mpl.rcParams['image.cmap'] = 'Blues_r'
                 dv_total = np.abs(np.linalg.norm(dv0, axis=-1)) + np.abs(np.linalg.norm(dv, axis=-1))
-                dv_min = dv_total.min(axis=-1)
-                raan_opt = vr_values[dv_total.argmin(axis=-1)]
-                dt_days = dt_values / SIDEREAL_DAY_S
-
-                fig = plt.figure()
-                plt.subplot(1, 2, 1)
-                plt.plot(dt_days, dv_min, color=blue, label='opt. sat. RAAN short')
-                plt.plot(dt_days, dv_total, color=blue, lw=0.1)
-                plt.ylim([0, 10])
-                plt.xlabel('sidereal day')
-                plt.ylabel('total Δv [km/s]')
-                plt.legend()
-                plt.grid()
-
-                plt.subplot(1, 2, 2)
-                dv_total_log = np.log10(dv_total)
-                cf = plt.contourf(
-                    dt_days,
-                    vr_values,
-                    dv_total_log.T,
-                    levels=np.linspace(dv_total_log.min(), dv_total_log.max(), 51),
-                    zorder=-9,
+                dt_grid, range_grid = np.meshgrid(
+                    dt_values / SIDEREAL_DAY_S, vr_values, indexing="ij"
                 )
-                cf.axes.set_rasterization_zorder(-1)
-                cbar = plt.colorbar(cf)
-                cbar.ax.set_ylabel('log(total Δv [km/s]) short')
-                plt.xlabel('sidereal days')
-                plt.ylabel('sat. RAAN [deg]')
-                fig.savefig(save_path, format="jpg", dpi=200)
-                plt.close(fig)
-                gui = getattr(root, "_ssa_test_gui", None) if root is not None else None
-                if gui is not None:
-                    gui.preview_image(save_path)
-                else:
-                    plt.show()
+                csv_data = np.column_stack((
+                    dt_grid.ravel(),
+                    range_grid.ravel(),
+                    dv_total.ravel(),
+                ))
+                np.savetxt(
+                    csv_path,
+                    csv_data,
+                    delimiter=",",
+                    header="transfer_time_sidereal_day,vrange,total_dv_km_s",
+                    comments="",
+                )
+                print("Saved lunar transfer results:", csv_path)
+
             window.destroy()
         except Exception as exc:
             messagebox.showerror("Invalid transfer settings", str(exc), parent=window)
