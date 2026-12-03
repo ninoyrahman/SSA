@@ -154,12 +154,15 @@ class TestGUI:
                 self._write_output("\n")
         if result is not None:
             names = ("dv0", "dv", "theta")
-            self._write_output("Result arrays:\n")
-            for name, array in zip(names, result):
-                self._write_output(
-                    f"  {name}: shape={array.shape}, min={array.min():.6g}, "
-                    f"max={array.max():.6g}\n"
-                )
+            result_groups = result.items() if isinstance(result, dict) else ((None, result),)
+            for group_name, arrays in result_groups:
+                heading = f"Result arrays ({group_name}):\n" if group_name else "Result arrays:\n"
+                self._write_output(heading)
+                for name, array in zip(names, arrays):
+                    self._write_output(
+                        f"  {name}: shape={array.shape}, min={array.min():.6g}, "
+                        f"max={array.max():.6g}\n"
+                    )
 
     def open_gif(self):
         path = filedialog.askopenfilename(
