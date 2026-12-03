@@ -1,6 +1,10 @@
 import numpy as np
-import csv
 from datetime import datetime, timedelta
+import pandas as pd
+
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from tkinter.ttk import Button, Checkbutton, Combobox, Entry, Frame, Label
 
 import util as ut
 import util_orbit_det as utd
@@ -61,7 +65,14 @@ def _normalize_direction(tm):
         
 class mars_transfer():
     
-    def __init__(self, epoch, delta_t):
+    def __init__(self, epoch, delta_t, root=None, extended_output=False):
+        self.extended_output = extended_output
+        self.csv_path = filedialog.asksaveasfilename(
+                        parent=root,
+                        title="Save Mars transfer results",
+                        defaultextension=".csv",
+                        filetypes=(("CSV file", "*.csv"), ("All files", "*.*")),
+                    )      
         self.epoch = _epoch_sequence(epoch)
         self.sat = []
         self.mars = []
@@ -73,6 +84,14 @@ class mars_transfer():
             self.mars.append(object(a=a_mars, e=e_mars, i=i_mars, raan=raan_mars, argw=omega_mars, nu=nu_mars))
 
         self.set_delta_t(delta_t)
+        if self.extended_output:
+            self.df = pd.DataFrame(columns=['epoch', 'transfer time (year)', 'a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)', 
+                                    'a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)', 'dv0 (km/s)', 'dv (km/s)', 'theta (deg)'])
+        else:
+            self.df = pd.DataFrame(columns=['epoch', 'transfer time (year)', 'dv0 (km/s)', 'dv (km/s)', 'theta (deg)'])
+        X, Y = np.meshgrid(delta_t / (365 * 24 * 3600), [epoch_value.strftime("%Y-%m-%d %H:%M:%S") for epoch_value in self.epoch])
+        self.df['transfer time (year)'] = X.ravel()
+        self.df['epoch'] = Y.ravel()
         return
 
     def set_delta_t(self, delta_t):
@@ -92,14 +111,31 @@ class mars_transfer():
             r_mars0, v_mars0 = ut.coe_to_rv(p=a_mars, e=e_mars, inc=np.deg2rad(i_mars), raan=np.deg2rad(raan_mars), argp=np.deg2rad(argw_mars), nu=np.deg2rad(nu_mars), mu=MU_SUN_KM)
 
             for time_index, delta_t in enumerate(self.delta_t):
-                dv0[epoch_index, time_index, :], dv[epoch_index, time_index, :], r_mars, _ = utd.target(
+                dv0[epoch_index, time_index, :], dv[epoch_index, time_index, :], r_mars, v_mars = utd.target(
                     r_int=r_sat, r_tgt=r_mars0, v_int=v_sat, v_tgt=v_mars0,
                     delta_t=delta_t, tm=tm, mu=MU_SUN_KM, battin=battin,
                 )
                 theta[epoch_index, time_index] = np.rad2deg(
                     np.vecdot(r_mars, r_sat) / (np.linalg.norm(r_mars) * np.linalg.norm(r_sat))
                 )
-        
+                if self.extended_output:
+                    idx = time_index + epoch_index * self.delta_t.size
+                    a_tgt, _, e_tgt, i_tgt, raan_tgt, argw_tgt, nu_tgt = ut.rv_to_coe(r=r_mars, v=v_mars, mu=MU_SUN_KM)
+                    self.df.loc[idx, ['a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)']] = [
+                        a_tgt, e_tgt, np.rad2deg(i_tgt), np.rad2deg(raan_tgt), np.rad2deg(argw_tgt), np.rad2deg(nu_tgt)
+                    ]
+                    self.df.loc[idx, ['a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)']] = [
+                        a_sat, e_sat, i_sat, raan_sat, argw_sat, nu_sat
+                    ]             
+
+        self.df['dv0 (km/s)'] = np.linalg.norm(dv0, axis=-1).ravel()
+        self.df['dv (km/s)'] = np.linalg.norm(dv, axis=-1).ravel()
+        self.df['theta (deg)'] = theta.ravel()
+        if tm == +1:
+            filename = self.csv_path.replace('.csv', '_short.csv')
+        elif tm == -1:
+            filename = self.csv_path.replace('.csv', '_long.csv')
+        self.df.to_csv(filename, index=False)
         return dv0, dv, theta
 
 
@@ -119,11 +155,8 @@ def mars_transfer_gui(
     The GUI prompts for a JPEG save location after optimization and displays
     the resulting contour plot.
     """
-    import tkinter as tk
-    from tkinter import filedialog, messagebox
-    from tkinter.ttk import Button, Checkbutton, Combobox, Entry, Frame, Label
 
-    def run_transfer(epoch_value, range_value, direction, use_battin):
+    def run_transfer(epoch_value, range_value, direction, use_battin, extended_output):
         if isinstance(epoch_value, str) and "," in epoch_value:
             parsed_epoch = [item.strip() for item in epoch_value.split(",") if item.strip()]
         else:
@@ -135,7 +168,12 @@ def mars_transfer_gui(
         if dt_count < 1:
             raise ValueError("The number of vrange points must be at least 1.")
         dt_days = np.linspace(dt_min, dt_max, dt_count)
-        transfer = mars_transfer(epoch=parsed_epoch, delta_t=dt_days * SIDEREAL_DAY_S)
+        transfer = mars_transfer(
+            epoch=parsed_epoch,
+            delta_t=dt_days * SIDEREAL_DAY_S,
+            root=root,
+            extended_output=extended_output,
+        )
         directions = (1, -1) if direction == "both" else (direction,)
         print("Transfer direction:", "Both (+1 and -1)" if direction == "both" else ("Short (+1)" if direction == 1 else "Long (-1)"))
         print("Use Battin method:", use_battin)
@@ -216,6 +254,11 @@ def mars_transfer_gui(
         row=5, column=0, columnspan=2, sticky="w", pady=2
     )
 
+    extended_output_var = tk.BooleanVar(value=False)
+    Checkbutton(body, text="Extended output", variable=extended_output_var).grid(
+        row=6, column=0, columnspan=2, sticky="w", pady=2
+    )
+
     result = {"value": None}
 
     def submit():
@@ -233,7 +276,11 @@ def mars_transfer_gui(
                 "Both": "both",
             }[tm_var.get()]
             result["value"], dt_days, epochs = run_transfer(
-                parsed_epoch, (dt_min, dt_max, dt_count), direction, battin_var.get()
+                parsed_epoch,
+                (dt_min, dt_max, dt_count),
+                direction,
+                battin_var.get(),
+                extended_output_var.get(),
             )
             result_groups = (
                 result["value"] if isinstance(result["value"], dict)
@@ -251,32 +298,11 @@ def mars_transfer_gui(
             else:
                 dv_total_values = dv_totals["short" if direction == 1 else "long"]
 
-            window.withdraw()
-            csv_path = filedialog.asksaveasfilename(
-                parent=window,
-                title="Save Mars transfer results",
-                defaultextension=".csv",
-                filetypes=(("CSV file", "*.csv"), ("All files", "*.*")),
-            )
-            if csv_path:
-                year_seconds = 365 * 24 * 3600
-                with open(csv_path, "w", newline="", encoding="utf-8") as csv_file:
-                    writer = csv.writer(csv_file)
-                    writer.writerow(("epoch", "Transfer time [year]", "dv_total [km/s]"))
-                    for epoch_index, epoch_value in enumerate(epochs):
-                        for time_index, duration_days in enumerate(dt_days):
-                            writer.writerow((
-                                epoch_value.isoformat(sep=" "),
-                                duration_days * SIDEREAL_DAY_S / year_seconds,
-                                dv_total_values[epoch_index, time_index],
-                            ))
-                print("Saved Mars transfer results:", csv_path)
-
             window.destroy()
         except Exception as exc:
             messagebox.showerror("Invalid transfer settings", str(exc), parent=window)
 
-    Button(body, text="Optimize", command=submit).grid(row=6, column=0, columnspan=2, pady=(10, 0))
+    Button(body, text="Optimize", command=submit).grid(row=7, column=0, columnspan=2, pady=(10, 0))
     window.protocol("WM_DELETE_WINDOW", window.destroy)
     if own_root:
         window.mainloop()
