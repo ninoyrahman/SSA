@@ -84,7 +84,7 @@ class lunar_transfer():
         nu_sat = np.deg2rad(nu_sat)
 
         # initial position and velocity of moon
-        r_moon0, v_moon0 = ut.coe_to_rv(p=a_moon, e=e_moon, inc=np.deg2rad(i_moon), raan=np.deg2rad(raan_moon), argp=np.deg2rad(argw_moon), nu=np.deg2rad(nu_moon), mu=MU_EARTH_KM)
+        r_moon0, v_moon0 = ut.coe_to_rv(p=a_moon*(1-e_moon**2), e=e_moon, inc=np.deg2rad(i_moon), raan=np.deg2rad(raan_moon), argp=np.deg2rad(argw_moon), nu=np.deg2rad(nu_moon), mu=MU_EARTH_KM)
 
         # velocity change arrays
         dv0 = np.zeros((self.delta_t.size, self.range.size, 3), dtype=np.float64)
@@ -107,14 +107,14 @@ class lunar_transfer():
                 nu_sat = np.deg2rad(value)
 
             # position and velocity of sat
-            r_sat, v_sat = ut.coe_to_rv(p=a_sat, e=e_sat, inc=i_sat, raan=raan_sat, argp=argw_sat, nu=nu_sat, mu=MU_EARTH_KM)
+            r_sat, v_sat = ut.coe_to_rv(p=a_sat*(1-e_sat**2), e=e_sat, inc=i_sat, raan=raan_sat, argp=argw_sat, nu=nu_sat, mu=MU_EARTH_KM)
 
             for i, delta_t in enumerate(self.delta_t):
                 # lambert solution
                 dv0[i, j, :], dv[i, j, :], r_moon, v_moon = utd.target(r_int=r_sat, r_tgt=r_moon0, v_int=v_sat, v_tgt=v_moon0, delta_t=delta_t, tm=tm, mu=MU_EARTH_KM, battin=battin)
 
                 # angle between sat and moon
-                theta[i, j] = np.rad2deg(np.vecdot(r_moon, r_sat) / (np.linalg.norm(r_moon)*np.linalg.norm(r_sat)))
+                theta[i, j] = np.rad2deg(np.acos(np.vecdot(r_moon, r_sat) / (np.linalg.norm(r_moon)*np.linalg.norm(r_sat))))
         
         return dv0, dv, theta
 

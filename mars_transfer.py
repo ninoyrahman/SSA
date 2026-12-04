@@ -5,6 +5,7 @@ import pandas as pd
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from tkinter.ttk import Button, Checkbutton, Combobox, Entry, Frame, Label
+from multiprocessing import Pool, cpu_count
 
 import util as ut
 import util_orbit_det as utd
@@ -65,7 +66,8 @@ def _normalize_direction(tm):
         
 class mars_transfer():
     
-    def __init__(self, epoch, delta_t, root=None, extended_output=False):
+    def __init__(self, epoch, delta_t, root=None, extended_output=False, parallel=False):
+        self.parallel = parallel
         self.extended_output = extended_output
         self.csv_path = filedialog.asksaveasfilename(
                         parent=root,
@@ -97,37 +99,55 @@ class mars_transfer():
     def set_delta_t(self, delta_t):
         self.delta_t = delta_t
         return
+    
+    def process_epoch(self, epoch_index, satellite, mars, tm, battin):
+        a_mars, e_mars, i_mars, raan_mars, argw_mars, nu_mars = mars.get_param()
+        a_sat, e_sat, i_sat, raan_sat, argw_sat, nu_sat = satellite.get_param()
+        r_sat, v_sat = ut.coe_to_rv(p=a_sat*(1-e_sat**2), e=e_sat, inc=np.deg2rad(i_sat), raan=np.deg2rad(raan_sat), argp=np.deg2rad(argw_sat), nu=np.deg2rad(nu_sat), mu=MU_SUN_KM)
+        r_mars0, v_mars0 = ut.coe_to_rv(p=a_mars*(1-e_mars**2), e=e_mars, inc=np.deg2rad(i_mars), raan=np.deg2rad(raan_mars), argp=np.deg2rad(argw_mars), nu=np.deg2rad(nu_mars), mu=MU_SUN_KM)
+
+        n = self.delta_t.size
+        dv0_ep = np.zeros((n, 3))
+        dv_ep = np.zeros((n, 3))
+        theta_ep = np.zeros(n)
+        df_ep = []
+
+        for time_index, delta_t in enumerate(self.delta_t):
+            dv0_ep[time_index], dv_ep[time_index], r_mars, v_mars = utd.target(
+                r_int=r_sat, r_tgt=r_mars0, v_int=v_sat, v_tgt=v_mars0, delta_t=delta_t, tm=tm, mu=MU_SUN_KM, battin=battin)
+            theta_ep[time_index] = np.rad2deg(np.acos(np.vecdot(r_mars, r_sat) / (np.linalg.norm(r_mars) * np.linalg.norm(r_sat))))
+
+            if self.extended_output:
+                a_tgt, _, e_tgt, i_tgt, raan_tgt, argw_tgt, nu_tgt = ut.rv_to_coe(r=r_mars, v=v_mars, mu=MU_SUN_KM)
+                df_ep.append([a_tgt, e_tgt, np.rad2deg(i_tgt), np.rad2deg(raan_tgt), np.rad2deg(argw_tgt), np.rad2deg(nu_tgt),
+                    a_sat, e_sat, i_sat, raan_sat, argw_sat, nu_sat])
+
+        return epoch_index, dv0_ep, dv_ep, theta_ep, df_ep
 
     def optimize(self, tm, battin=False):
         dv0 = np.zeros((len(self.epoch), self.delta_t.size, 3), dtype=np.float64)
         dv = np.zeros_like(dv0)
         theta = np.zeros((len(self.epoch), self.delta_t.size), dtype=np.float64)
 
-        for epoch_index, (satellite, mars) in enumerate(zip(self.sat, self.mars)):
-            a_mars, e_mars, i_mars, raan_mars, argw_mars, nu_mars = mars.get_param()
-            a_sat, e_sat, i_sat, raan_sat, argw_sat, nu_sat = satellite.get_param()
+        args = [(i, satellite, mars, tm, battin) for i, (satellite, mars) in enumerate(zip(self.sat, self.mars))]
+        if self.parallel and len(args) > 1:
+            num_cpu = min(cpu_count(), len(args))
+            with Pool(num_cpu) as pool:
+                results = pool.starmap(self.process_epoch, args)
+        else:
+            num_cpu = 1
+            results = [self.process_epoch(*arg) for arg in args]
 
-            r_sat, v_sat = ut.coe_to_rv(p=a_sat, e=e_sat, inc=np.deg2rad(i_sat), raan=np.deg2rad(raan_sat), argp=np.deg2rad(argw_sat), nu=np.deg2rad(nu_sat), mu=MU_SUN_KM)
-            r_mars0, v_mars0 = ut.coe_to_rv(p=a_mars, e=e_mars, inc=np.deg2rad(i_mars), raan=np.deg2rad(raan_mars), argp=np.deg2rad(argw_mars), nu=np.deg2rad(nu_mars), mu=MU_SUN_KM)
+        for i, dv0_ep, dv_ep, theta_ep, df_ep in results:
+            dv0[i] = dv0_ep
+            dv[i] = dv_ep
+            theta[i] = theta_ep
 
-            for time_index, delta_t in enumerate(self.delta_t):
-                dv0[epoch_index, time_index, :], dv[epoch_index, time_index, :], r_mars, v_mars = utd.target(
-                    r_int=r_sat, r_tgt=r_mars0, v_int=v_sat, v_tgt=v_mars0,
-                    delta_t=delta_t, tm=tm, mu=MU_SUN_KM, battin=battin,
-                )
-                theta[epoch_index, time_index] = np.rad2deg(
-                    np.vecdot(r_mars, r_sat) / (np.linalg.norm(r_mars) * np.linalg.norm(r_sat))
-                )
-                if self.extended_output:
-                    idx = time_index + epoch_index * self.delta_t.size
-                    a_tgt, _, e_tgt, i_tgt, raan_tgt, argw_tgt, nu_tgt = ut.rv_to_coe(r=r_mars, v=v_mars, mu=MU_SUN_KM)
-                    self.df.loc[idx, ['a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)']] = [
-                        a_tgt, e_tgt, np.rad2deg(i_tgt), np.rad2deg(raan_tgt), np.rad2deg(argw_tgt), np.rad2deg(nu_tgt)
-                    ]
-                    self.df.loc[idx, ['a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)']] = [
-                        a_sat, e_sat, i_sat, raan_sat, argw_sat, nu_sat
-                    ]             
-
+            if self.extended_output:
+                for j, values in enumerate(df_ep):
+                    self.df.loc[i * self.delta_t.size + j, ['a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)', 
+                        'a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)']] = values
+    
         self.df['dv0 (km/s)'] = np.linalg.norm(dv0, axis=-1).ravel()
         self.df['dv (km/s)'] = np.linalg.norm(dv, axis=-1).ravel()
         self.df['theta (deg)'] = theta.ravel()
@@ -156,7 +176,7 @@ def mars_transfer_gui(
     the resulting contour plot.
     """
 
-    def run_transfer(epoch_value, range_value, direction, use_battin, extended_output):
+    def run_transfer(epoch_value, range_value, direction, use_battin, extended_output, use_parallel):
         if isinstance(epoch_value, str) and "," in epoch_value:
             parsed_epoch = [item.strip() for item in epoch_value.split(",") if item.strip()]
         else:
@@ -173,6 +193,7 @@ def mars_transfer_gui(
             delta_t=dt_days * SIDEREAL_DAY_S,
             root=root,
             extended_output=extended_output,
+            parallel=use_parallel,
         )
         directions = (1, -1) if direction == "both" else (direction,)
         print("Transfer direction:", "Both (+1 and -1)" if direction == "both" else ("Short (+1)" if direction == 1 else "Long (-1)"))
@@ -259,6 +280,11 @@ def mars_transfer_gui(
         row=6, column=0, columnspan=2, sticky="w", pady=2
     )
 
+    parallel_var = tk.BooleanVar(value=False)
+    Checkbutton(body, text="Parallel computing", variable=parallel_var).grid(
+        row=7, column=0, columnspan=2, sticky="w", pady=2
+    )
+
     result = {"value": None}
 
     def submit():
@@ -281,6 +307,7 @@ def mars_transfer_gui(
                 direction,
                 battin_var.get(),
                 extended_output_var.get(),
+                parallel_var.get(),
             )
             result_groups = (
                 result["value"] if isinstance(result["value"], dict)
@@ -302,7 +329,7 @@ def mars_transfer_gui(
         except Exception as exc:
             messagebox.showerror("Invalid transfer settings", str(exc), parent=window)
 
-    Button(body, text="Optimize", command=submit).grid(row=7, column=0, columnspan=2, pady=(10, 0))
+    Button(body, text="Optimize", command=submit).grid(row=8, column=0, columnspan=2, pady=(10, 0))
     window.protocol("WM_DELETE_WINDOW", window.destroy)
     if own_root:
         window.mainloop()
