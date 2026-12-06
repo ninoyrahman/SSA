@@ -3,9 +3,13 @@
 import contextlib
 import io
 import inspect
+import math
 import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from datetime import datetime
+
+import numpy as np
 
 from PIL import Image, ImageTk
 
@@ -15,6 +19,14 @@ import test_propagate
 import test_util
 from lunar_transfer import lunar_transfer_gui
 from mars_transfer import mars_transfer_gui
+from objects import (
+    BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Mission, Orbit,
+    Propagation, Satellite, Transfer,
+)
+
+
+EARTH_MU_KM3_S2 = 398600.4418
+EARTH_RADIUS_KM = 6378.137
 
 
 class TestGUI:
@@ -82,6 +94,21 @@ class TestGUI:
         )
         menu_bar.add_cascade(label="Optimize", menu=optimize_menu)
 
+        objects_menu = tk.Menu(menu_bar, tearoff=False)
+        object_templates = (
+            ("Satellite", self._new_satellite),
+            ("Launch site", self._new_launch_site),
+            ("Orbit", self._new_orbit),
+            ("Orbital propagation", self._new_propagation),
+            ("Lambert transfer", self._new_transfer),
+        )
+        for label, factory in object_templates:
+            objects_menu.add_command(
+                label=label,
+                command=lambda name=label, make=factory: self.add_mission_object(name, make()),
+            )
+        menu_bar.add_cascade(label="Mission Objects", menu=objects_menu)
+
         self.suite_selection = tk.StringVar(value="Util")
         self.test_selection = tk.StringVar()
 
@@ -89,6 +116,40 @@ class TestGUI:
         output_frame.pack(fill=tk.BOTH, expand=True)
         self.output_tabs = ttk.Notebook(output_frame)
         self.output_tabs.pack(fill=tk.BOTH, expand=True)
+
+        mission_frame = ttk.Frame(self.output_tabs, padding=10)
+        self.output_tabs.add(mission_frame, text="Mission")
+        ttk.Label(
+            mission_frame,
+            text="Mission sequence (each neighboring item is connected)",
+        ).pack(anchor=tk.W)
+        self.mission_list = tk.Listbox(
+            mission_frame, activestyle="dotbox", exportselection=False, height=10
+        )
+        self.mission_list.pack(fill=tk.BOTH, expand=True, pady=(2, 8))
+        mission_controls = ttk.Frame(mission_frame)
+        mission_controls.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        ttk.Label(
+            mission_controls,
+            text="Add in sequence from Mission Objects; double-click to edit.",
+        ).pack(side=tk.LEFT, anchor=tk.W)
+        ttk.Button(
+            mission_controls, text="Run mission", command=self.run_mission
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(
+            mission_controls, text="Move up", command=lambda: self.move_selected_mission_object(-1)
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(
+            mission_controls, text="Move down", command=lambda: self.move_selected_mission_object(1)
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(
+            mission_controls, text="Delete selected", command=self.delete_selected_mission_object
+        ).pack(side=tk.RIGHT)
+        self.mission_list.bind("<Delete>", self.delete_selected_mission_object)
+        self.mission_list.bind("<Alt-Up>", lambda _event: self.move_selected_mission_object(-1))
+        self.mission_list.bind("<Alt-Down>", lambda _event: self.move_selected_mission_object(1))
+        self.mission_list.bind("<Double-Button-1>", self.edit_selected_mission_object)
+        self.mission = Mission()
 
         text_frame = ttk.Frame(self.output_tabs)
         self.output_tabs.add(text_frame, text="Output")
@@ -120,6 +181,353 @@ class TestGUI:
         gif_xscroll.grid(row=1, column=0, sticky="ew")
         gif_frame.rowconfigure(0, weight=1)
         gif_frame.columnconfigure(0, weight=1)
+
+    @staticmethod
+    def _new_satellite():
+        return Satellite(
+            name="Satellite",
+            orbit=Orbit(a=EARTH_RADIUS_KM + 200.0),
+        )
+
+    @staticmethod
+    def _new_launch_site():
+        return LaunchSite()
+
+    @staticmethod
+    def _new_orbit():
+        return Orbit(a=EARTH_RADIUS_KM + 200.0)
+
+    @staticmethod
+    def _new_propagation():
+        orbit = Orbit(a=EARTH_RADIUS_KM + 200.0)
+        r0, v0 = orbit.state(EARTH_MU_KM3_S2)
+        return Propagation(r0=r0, v0=v0, mu=EARTH_MU_KM3_S2,
+                           duration_s=3600.0, step_s=60.0)
+
+    @staticmethod
+    def _new_transfer():
+        return Transfer(
+            r_start=(7000.0, 0.0, 0.0),
+            r_end=(0.0, 8000.0, 0.0),
+            transfer_time_s=1800.0,
+            mu=EARTH_MU_KM3_S2,
+        )
+
+    def add_mission_object(self, label, mission_object):
+        """Append a selected object template to the Mission tab."""
+        try:
+            self.mission.add(label, mission_object)
+        except ValueError as exc:
+            messagebox.showerror("Invalid mission sequence", str(exc), parent=self.root)
+            return
+        self._refresh_mission_list()
+        self.output_tabs.select(self.mission_list.master)
+
+    def delete_selected_mission_object(self, _event=None):
+        """Remove the selected item from the mission and its object model."""
+        selected = self.mission_list.curselection()
+        if not selected:
+            return
+        index = selected[0]
+        item = self.mission.items[index]
+        try:
+            self.mission.remove(item.item_id)
+        except ValueError as exc:
+            messagebox.showerror("Cannot delete object", str(exc), parent=self.root)
+            return
+        self._refresh_mission_list()
+        if self.mission.items:
+            self.mission_list.selection_set(min(index, len(self.mission.items) - 1))
+
+    def move_selected_mission_object(self, offset):
+        """Move the selected mission item up or down one position."""
+        selected = self.mission_list.curselection()
+        if not selected:
+            return
+        index = selected[0]
+        destination = index + offset
+        if destination < 0 or destination >= len(self.mission.items):
+            return
+        item = self.mission.items[index]
+        try:
+            self.mission.move(item.item_id, destination)
+        except ValueError as exc:
+            messagebox.showerror("Invalid mission sequence", str(exc), parent=self.root)
+            return
+        self._refresh_mission_list()
+        self.mission_list.selection_set(destination)
+
+    def _refresh_mission_list(self):
+        self.mission_list.delete(0, tk.END)
+        for row, item in enumerate(self.mission.items, start=1):
+            self.mission_list.insert(row - 1, f"{row}. {item.label} — {item.value!r}")
+
+    def run_mission(self):
+        """Execute the mission sequence and refresh updated object parameters."""
+        try:
+            self.mission.run()
+        except (TypeError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("Mission execution failed", str(exc), parent=self.root)
+            self._refresh_mission_list()
+            return
+        self._refresh_mission_list()
+        self.output_tabs.select(1)
+        self._write_output("\n> Mission run\n")
+        for item in self.mission.items:
+            transfer = item.value
+            if not isinstance(transfer, Transfer):
+                continue
+            for solution in transfer.solutions:
+                duration = solution["transfer_time_s"] / TRANSFER_TIME_UNITS_S[transfer.time_unit]
+                if solution["error"] is not None:
+                    self._write_output(
+                        f"{item.label} ({duration:g} {transfer.time_unit}): "
+                        f"no solution — {solution['error']}\n"
+                    )
+                    continue
+                departure = solution["delta_v_departure"]
+                arrival = solution["delta_v_arrival"]
+                departure_text = np.array2string(departure, precision=6)
+                arrival_text = (
+                    "unavailable" if arrival is None
+                    else np.array2string(arrival, precision=6)
+                )
+                departure_mag = np.linalg.norm(departure)
+                arrival_mag = None if arrival is None else np.linalg.norm(arrival)
+                self._write_output(
+                    f"{item.label} ({duration:g} {transfer.time_unit}):\n"
+                    f"  Departure Δv: {departure_text} km/s "
+                    f"(magnitude {departure_mag:.6f} km/s)\n"
+                    f"  Arrival Δv:   {arrival_text}"
+                    + ("\n" if arrival_mag is None else
+                       f" km/s (magnitude {arrival_mag:.6f} km/s)\n")
+                )
+        messagebox.showinfo(
+            "Mission complete",
+            "Mission steps completed. Lambert velocity changes are shown in the Output tab.",
+            parent=self.root,
+        )
+
+    def edit_selected_mission_object(self, _event=None):
+        """Open a type-specific editor for the selected mission object."""
+        selected = self.mission_list.curselection()
+        if not selected:
+            return
+        index = selected[0]
+        item = self.mission.items[index]
+        label, obj = item.label, item.value
+        fields = self._mission_object_fields(obj)
+        if fields is None:
+            messagebox.showerror(
+                "Cannot edit object", f"No editor is available for {type(obj).__name__}.",
+                parent=self.root,
+            )
+            return
+
+        window = tk.Toplevel(self.root)
+        window.title(f"Edit {label}")
+        window.transient(self.root)
+        window.grab_set()
+        entries = {}
+        form = ttk.Frame(window, padding=12)
+        form.pack(fill=tk.BOTH, expand=True)
+        for row, (key, caption, value) in enumerate(fields):
+            ttk.Label(form, text=caption).grid(row=row, column=0, sticky=tk.W, padx=(0, 10), pady=3)
+            if key == "central_body":
+                entry = ttk.Combobox(
+                    form, values=tuple(BODY_MU_KM3_S2), state="readonly", width=33
+                )
+                entry.set(value)
+                entry.bind("<<ComboboxSelected>>", lambda event, fields=entries: self._update_body_mu(event, fields))
+            elif key == "time_unit":
+                entry = ttk.Combobox(
+                    form, values=tuple(TRANSFER_TIME_UNITS_S), state="readonly", width=33
+                )
+                entry.set(value)
+                previous_unit = [value]
+                entry.bind(
+                    "<<ComboboxSelected>>",
+                    lambda event, fields=entries, previous=previous_unit:
+                        self._update_transfer_time_unit(event, fields, previous),
+                )
+            else:
+                entry = ttk.Entry(form, width=36)
+                entry.insert(0, "" if value is None else str(value))
+                if key == "mu" or (isinstance(obj, Transfer) and key in ("r_start", "r_end")):
+                    entry.configure(state="readonly")
+            entry.grid(row=row, column=1, sticky=tk.EW, pady=3)
+            entries[key] = entry
+        form.columnconfigure(1, weight=1)
+
+        def save():
+            try:
+                updated = self._build_mission_object(obj, entries)
+                self.mission.replace(item.item_id, updated)
+            except (TypeError, ValueError) as exc:
+                messagebox.showerror("Invalid parameter", str(exc), parent=window)
+                return
+            self._refresh_mission_list()
+            self.mission_list.selection_set(index)
+            window.destroy()
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=len(fields), column=0, columnspan=2, sticky=tk.E, pady=(10, 0))
+        ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(buttons, text="Save", command=save).pack(side=tk.RIGHT)
+
+    @staticmethod
+    def _mission_object_fields(obj):
+        def field(key, caption, value):
+            return key, caption, value
+
+        if isinstance(obj, Satellite):
+            orbit = obj.orbit
+            return [
+                field("name", "Name", obj.name),
+                field("epoch", "Epoch (ISO, optional)", obj.epoch),
+                field("central_body", "Central body", orbit.central_body if orbit else "Earth"),
+                field("mass_kg", "Mass (kg, optional)", obj.mass_kg),
+                field("a", "Orbit semimajor axis (km)", orbit.a if orbit else EARTH_RADIUS_KM + 200),
+                field("e", "Orbit eccentricity", orbit.e if orbit else 0),
+                field("i", "Orbit inclination (deg)", orbit.i if orbit else 0),
+                field("raan", "Orbit RAAN (deg)", orbit.raan if orbit else 0),
+                field("argw", "Orbit argument of periapsis (deg)", orbit.argw if orbit else 0),
+                field("nu", "Orbit true anomaly (deg)", orbit.nu if orbit else 0),
+                field("orbit_epoch", "Orbit epoch (ISO, optional)", orbit.epoch if orbit else None),
+            ]
+        if isinstance(obj, Orbit):
+            return [
+                field("a", "Semimajor axis (km)", obj.a),
+                field("e", "Eccentricity", obj.e),
+                field("i", "Inclination (deg)", obj.i),
+                field("raan", "RAAN (deg)", obj.raan),
+                field("argw", "Argument of periapsis (deg)", obj.argw),
+                field("nu", "True anomaly (deg)", obj.nu),
+                field("p", "Semi-latus rectum (km, optional)", obj.p),
+                field("epoch", "Epoch (ISO, optional)", obj.epoch),
+                field("central_body", "Central body", obj.central_body),
+            ]
+        if isinstance(obj, LaunchSite):
+            return [
+                field("name", "Name", obj.name),
+                field("latitude", "Latitude (deg)", obj.latitude),
+                field("longitude", "Longitude (deg)", obj.longitude),
+                field("altitude_km", "Altitude (km)", obj.altitude_km),
+                field("epoch", "Epoch (ISO, optional)", obj.epoch),
+            ]
+        if isinstance(obj, Propagation):
+            return [
+                field("r0", "Initial position r0 (km, x,y,z)", ", ".join(map(str, obj.r0))),
+                field("v0", "Initial velocity v0 (km/s, x,y,z)", ", ".join(map(str, obj.v0))),
+                field("mu", "Gravitational parameter (km³/s²)", obj.mu),
+                field("central_body", "Central body", obj.central_body),
+                field("duration_s", "Duration (s)", obj.duration_s),
+                field("step_s", "Step (s)", obj.step_s),
+                field("epoch", "Epoch (ISO, optional)", obj.epoch),
+            ]
+        if isinstance(obj, Transfer):
+            return [
+                field("r_start", "Start position (km; preceding item)", ", ".join(map(str, obj.r_start))),
+                field("r_end", "End position (km; following item)", ", ".join(map(str, obj.r_end))),
+                field(
+                    "transfer_time",
+                    "Transfer time",
+                    obj.transfer_time_s / TRANSFER_TIME_UNITS_S[obj.time_unit],
+                ),
+                field("time_unit", "Transfer time unit", obj.time_unit),
+                field("mu", "Gravitational parameter (km³/s²)", obj.mu),
+                field("central_body", "Central body", obj.central_body),
+                field("direction", "Direction (+1 short, -1 long)", obj.direction),
+                field("name", "Name", obj.name),
+                field("epoch", "Epoch (ISO, optional)", obj.epoch),
+            ]
+        return None
+
+    @staticmethod
+    def _build_mission_object(obj, entries):
+        def text(key):
+            return entries[key].get().strip()
+
+        def optional_float(key):
+            value = text(key)
+            return None if not value else float(value)
+
+        def epoch_value(key):
+            value = text(key)
+            return None if not value else datetime.fromisoformat(value)
+
+        def vector(key):
+            result = [float(part.strip()) for part in text(key).split(",")]
+            if len(result) != 3:
+                raise ValueError(f"{key} must contain three comma-separated numbers")
+            return result
+
+        if isinstance(obj, Satellite):
+            orbit = Orbit(
+                a=float(text("a")), e=float(text("e")), i=float(text("i")),
+                raan=float(text("raan")), argw=float(text("argw")), nu=float(text("nu")),
+                p=obj.orbit.p if obj.orbit and math.isclose(float(text("e")), 1.0, abs_tol=1e-10) else None,
+                epoch=epoch_value("orbit_epoch"),
+                central_body=text("central_body"),
+            )
+            return Satellite(text("name"), orbit, epoch_value("epoch"), optional_float("mass_kg"))
+        if isinstance(obj, Orbit):
+            eccentricity = float(text("e"))
+            return Orbit(
+                a=float(text("a")), e=eccentricity, i=float(text("i")),
+                raan=float(text("raan")), argw=float(text("argw")), nu=float(text("nu")),
+                p=optional_float("p") if math.isclose(eccentricity, 1.0, abs_tol=1e-10) else None,
+                epoch=epoch_value("epoch"),
+                central_body=text("central_body"),
+            )
+        if isinstance(obj, LaunchSite):
+            return LaunchSite(
+                latitude=float(text("latitude")), longitude=float(text("longitude")),
+                altitude_km=float(text("altitude_km")), epoch=epoch_value("epoch"), name=text("name"),
+            )
+        if isinstance(obj, Propagation):
+            return Propagation(
+                r0=vector("r0"), v0=vector("v0"), mu=float(text("mu")),
+                duration_s=float(text("duration_s")), step_s=float(text("step_s")),
+                epoch=epoch_value("epoch"), central_body=text("central_body"),
+            )
+        if isinstance(obj, Transfer):
+            time_unit = text("time_unit")
+            return Transfer(
+                r_start=vector("r_start"), r_end=vector("r_end"),
+                transfer_time_s=(float(text("transfer_time")) * TRANSFER_TIME_UNITS_S[time_unit]),
+                time_unit=time_unit, mu=float(text("mu")),
+                direction=int(text("direction")), name=text("name"), epoch=epoch_value("epoch"),
+                central_body=text("central_body"),
+            )
+        raise TypeError(f"No editor is available for {type(obj).__name__}")
+
+    @staticmethod
+    def _update_body_mu(event, entries):
+        """Keep the displayed gravitational parameter in sync with body selection."""
+        body = event.widget.get()
+        mu_entry = entries.get("mu")
+        if mu_entry is not None:
+            mu_entry.configure(state="normal")
+            mu_entry.delete(0, tk.END)
+            mu_entry.insert(0, str(BODY_MU_KM3_S2[body]))
+            mu_entry.configure(state="readonly")
+
+    @staticmethod
+    def _update_transfer_time_unit(event, entries, previous_unit):
+        """Preserve the represented duration when its display unit changes."""
+        new_unit = event.widget.get()
+        time_entry = entries.get("transfer_time")
+        if time_entry is not None:
+            try:
+                amount = float(time_entry.get())
+                seconds = amount * TRANSFER_TIME_UNITS_S[previous_unit[0]]
+                converted = seconds / TRANSFER_TIME_UNITS_S[new_unit]
+                time_entry.delete(0, tk.END)
+                time_entry.insert(0, f"{converted:.12g}")
+            except ValueError:
+                pass
+        previous_unit[0] = new_unit
 
     @staticmethod
     def _get_tests(module):
