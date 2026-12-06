@@ -20,7 +20,7 @@ import test_util
 from lunar_transfer import lunar_transfer_gui
 from mars_transfer import mars_transfer_gui
 from objects import (
-    BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Mission, Orbit,
+    BODY_DEFAULT_ORBIT_A_KM, BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Mission, Orbit,
     Propagation, Satellite, Transfer,
 )
 
@@ -99,14 +99,24 @@ class TestGUI:
             ("Satellite", self._new_satellite),
             ("Launch site", self._new_launch_site),
             ("Orbit", self._new_orbit),
-            ("Orbital propagation", self._new_propagation),
-            ("Lambert transfer", self._new_transfer),
         )
         for label, factory in object_templates:
             objects_menu.add_command(
                 label=label,
                 command=lambda name=label, make=factory: self.add_mission_object(name, make()),
             )
+        transfer_menu = tk.Menu(objects_menu, tearoff=False)
+        for label, method in (
+            ("Lambert transfer", "Lambert"),
+            ("Hohmann transfer", "Hohmann"),
+            ("Bi-elliptic transfer", "Bi-elliptic"),
+        ):
+            transfer_menu.add_command(
+                label=label,
+                command=lambda name=label, transfer_method=method:
+                    self.add_mission_object(name, self._new_transfer(transfer_method)),
+            )
+        objects_menu.add_cascade(label="Transfer", menu=transfer_menu)
         menu_bar.add_cascade(label="Mission Objects", menu=objects_menu)
 
         self.suite_selection = tk.StringVar(value="Util")
@@ -154,6 +164,11 @@ class TestGUI:
         text_frame = ttk.Frame(self.output_tabs)
         self.output_tabs.add(text_frame, text="Output")
         self.output = tk.Text(text_frame, wrap=tk.WORD, state=tk.DISABLED)
+        output_controls = ttk.Frame(text_frame)
+        output_controls.pack(side=tk.BOTTOM, fill=tk.X, padx=4, pady=4)
+        ttk.Button(
+            output_controls, text="Clear output", command=self.clear_output
+        ).pack(side=tk.RIGHT)
         scrollbar = ttk.Scrollbar(
             text_frame, orient=tk.VERTICAL, command=self.output.yview
         )
@@ -186,7 +201,7 @@ class TestGUI:
     def _new_satellite():
         return Satellite(
             name="Satellite",
-            orbit=Orbit(a=EARTH_RADIUS_KM + 200.0),
+            orbit=Orbit(a=BODY_DEFAULT_ORBIT_A_KM["Earth"]),
         )
 
     @staticmethod
@@ -195,7 +210,7 @@ class TestGUI:
 
     @staticmethod
     def _new_orbit():
-        return Orbit(a=EARTH_RADIUS_KM + 200.0)
+        return Orbit(a=BODY_DEFAULT_ORBIT_A_KM["Earth"])
 
     @staticmethod
     def _new_propagation():
@@ -205,12 +220,19 @@ class TestGUI:
                            duration_s=3600.0, step_s=60.0)
 
     @staticmethod
-    def _new_transfer():
+    def _new_transfer(method="Lambert"):
         return Transfer(
             r_start=(7000.0, 0.0, 0.0),
             r_end=(0.0, 8000.0, 0.0),
             transfer_time_s=1800.0,
             mu=EARTH_MU_KM3_S2,
+            method=method,
+            name=f"{method} transfer",
+            r_b=20000.0 if method == "Bi-elliptic" else None,
+            r_b_start=20000.0 if method == "Bi-elliptic" else None,
+            r_b_end=100000.0 if method == "Bi-elliptic" else None,
+            r_b_number_entries=10,
+            time_unit=("sec" if method == "Lambert" else "day (sidereal)"),
         )
 
     def add_mission_object(self, label, mission_object):
@@ -277,9 +299,17 @@ class TestGUI:
             transfer = item.value
             if not isinstance(transfer, Transfer):
                 continue
+            self._write_output(f"{item.label} method: {transfer.method}\n")
+            best_solution = None
             for solution in transfer.solutions:
                 duration = solution["transfer_time_s"] / TRANSFER_TIME_UNITS_S[transfer.time_unit]
                 if solution["error"] is not None:
+                    if "r_b" in solution:
+                        self._write_output(
+                            f"{item.label} (r_b={solution['r_b']:g} km): "
+                            f"no solution — {solution['error']}\n"
+                        )
+                        continue
                     self._write_output(
                         f"{item.label} ({duration:g} {transfer.time_unit}): "
                         f"no solution — {solution['error']}\n"
@@ -287,6 +317,7 @@ class TestGUI:
                     continue
                 departure = solution["delta_v_departure"]
                 arrival = solution["delta_v_arrival"]
+                intermediate = solution.get("delta_v_intermediate")
                 departure_text = np.array2string(departure, precision=6)
                 arrival_text = (
                     "unavailable" if arrival is None
@@ -294,13 +325,34 @@ class TestGUI:
                 )
                 departure_mag = np.linalg.norm(departure)
                 arrival_mag = None if arrival is None else np.linalg.norm(arrival)
+                intermediate_mag = None if intermediate is None else np.linalg.norm(intermediate)
+                total_dv = None if arrival_mag is None else departure_mag + arrival_mag + (intermediate_mag or 0.0)
+                candidate_label = (
+                    f", r_b={solution['r_b']:g} km" if "r_b" in solution else ""
+                )
                 self._write_output(
-                    f"{item.label} ({duration:g} {transfer.time_unit}):\n"
+                    f"{item.label} ({duration:g} {transfer.time_unit}{candidate_label}):\n"
                     f"  Departure Δv: {departure_text} km/s "
                     f"(magnitude {departure_mag:.6f} km/s)\n"
                     f"  Arrival Δv:   {arrival_text}"
                     + ("\n" if arrival_mag is None else
                        f" km/s (magnitude {arrival_mag:.6f} km/s)\n")
+                    + ("" if intermediate is None else
+                       f"  Intermediate Δv: {np.array2string(intermediate, precision=6)} km/s "
+                       f"(magnitude {intermediate_mag:.6f} km/s)\n")
+                    + ("  Total Δv: unavailable (arrival Δv unavailable)\n" if total_dv is None else
+                       f"  Total Δv: {total_dv:.6f} km/s\n")
+                )
+                if total_dv is not None and (best_solution is None or total_dv < best_solution[0]):
+                    best_solution = (total_dv, duration, solution.get("r_b"))
+            if best_solution is None:
+                self._write_output(f"{item.label}: no complete Δv result available for minimum-total-Δv selection.\n")
+            else:
+                self._write_output(
+                    f"{item.label}: minimum total Δv {best_solution[0]:.6f} km/s "
+                    f"at {best_solution[1]:g} {transfer.time_unit}"
+                    + ("" if best_solution[2] is None else f" (r_b={best_solution[2]:g} km)")
+                    + ".\n"
                 )
         messagebox.showinfo(
             "Mission complete",
@@ -333,12 +385,26 @@ class TestGUI:
         form.pack(fill=tk.BOTH, expand=True)
         for row, (key, caption, value) in enumerate(fields):
             ttk.Label(form, text=caption).grid(row=row, column=0, sticky=tk.W, padx=(0, 10), pady=3)
-            if key == "central_body":
+            if key == "propagate_target_orbit":
+                entry = tk.BooleanVar(value=bool(value))
+                control = ttk.Checkbutton(form, variable=entry)
+                control.grid(row=row, column=1, sticky=tk.W, pady=3)
+                entries[key] = entry
+                continue
+            elif key == "central_body":
                 entry = ttk.Combobox(
                     form, values=tuple(BODY_MU_KM3_S2), state="readonly", width=33
                 )
                 entry.set(value)
                 entry.bind("<<ComboboxSelected>>", lambda event, fields=entries: self._update_body_mu(event, fields))
+                if isinstance(obj, (Orbit, Satellite)):
+                    previous_body = [value]
+                    entry.bind(
+                        "<<ComboboxSelected>>",
+                        lambda event, fields=entries, previous=previous_body:
+                            self._update_orbit_default_radius(event, fields, previous),
+                        add="+",
+                    )
             elif key == "time_unit":
                 entry = ttk.Combobox(
                     form, values=tuple(TRANSFER_TIME_UNITS_S), state="readonly", width=33
@@ -387,7 +453,7 @@ class TestGUI:
                 field("epoch", "Epoch (ISO, optional)", obj.epoch),
                 field("central_body", "Central body", orbit.central_body if orbit else "Earth"),
                 field("mass_kg", "Mass (kg, optional)", obj.mass_kg),
-                field("a", "Orbit semimajor axis (km)", orbit.a if orbit else EARTH_RADIUS_KM + 200),
+                field("a", "Orbit semimajor axis (km)", orbit.a if orbit else BODY_DEFAULT_ORBIT_A_KM["Earth"]),
                 field("e", "Orbit eccentricity", orbit.e if orbit else 0),
                 field("i", "Orbit inclination (deg)", orbit.i if orbit else 0),
                 field("raan", "Orbit RAAN (deg)", orbit.raan if orbit else 0),
@@ -406,6 +472,8 @@ class TestGUI:
                 field("p", "Semi-latus rectum (km, optional)", obj.p),
                 field("epoch", "Epoch (ISO, optional)", obj.epoch),
                 field("central_body", "Central body", obj.central_body),
+                field("propagation_duration_s", "Child propagation duration (s, optional)", obj.propagation.duration_s if obj.propagation else None),
+                field("propagation_step_s", "Child propagation step (s)", obj.propagation.step_s if obj.propagation else 60.0),
             ]
         if isinstance(obj, LaunchSite):
             return [
@@ -426,27 +494,39 @@ class TestGUI:
                 field("epoch", "Epoch (ISO, optional)", obj.epoch),
             ]
         if isinstance(obj, Transfer):
-            return [
+            fields = [
                 field("r_start", "Start position (km; preceding item)", ", ".join(map(str, obj.r_start))),
                 field("r_end", "End position (km; following item)", ", ".join(map(str, obj.r_end))),
-                field(
-                    "transfer_time",
-                    "Transfer time",
-                    obj.transfer_time_s / TRANSFER_TIME_UNITS_S[obj.time_unit],
-                ),
-                field("time_unit", "Transfer time unit", obj.time_unit),
+            ]
+            if obj.method == "Lambert":
+                fields.extend([
+                    field("transfer_time_start", "Start", obj.transfer_time_start / TRANSFER_TIME_UNITS_S[obj.time_unit]),
+                    field("transfer_time_end", "End", obj.transfer_time_end / TRANSFER_TIME_UNITS_S[obj.time_unit]),
+                    field("number_entries", "Number of entries", obj.number_entries),
+                    field("time_unit", "Transfer time unit", obj.time_unit),
+                    field("propagate_target_orbit", "Propagate target orbit during transfer", obj.propagate_target_orbit),
+                ])
+            if obj.method == "Bi-elliptic":
+                fields[2:2] = [
+                    field("r_b_start", "Bi-elliptic apoapsis minimum (km)", obj.r_b_start),
+                    field("r_b_end", "Bi-elliptic apoapsis maximum (km)", obj.r_b_end),
+                    field("r_b_number_entries", "Number of entries", obj.r_b_number_entries),
+                ]
+            fields.extend([
                 field("mu", "Gravitational parameter (km³/s²)", obj.mu),
                 field("central_body", "Central body", obj.central_body),
-                field("direction", "Direction (+1 short, -1 long)", obj.direction),
                 field("name", "Name", obj.name),
                 field("epoch", "Epoch (ISO, optional)", obj.epoch),
-            ]
+            ])
+            if obj.method == "Lambert":
+                fields.insert(-2, field("direction", "Direction (+1 short, -1 long)", obj.direction))
+            return fields
         return None
 
     @staticmethod
     def _build_mission_object(obj, entries):
         def text(key):
-            return entries[key].get().strip()
+            return str(entries[key].get()).strip()
 
         def optional_float(key):
             value = text(key)
@@ -473,12 +553,20 @@ class TestGUI:
             return Satellite(text("name"), orbit, epoch_value("epoch"), optional_float("mass_kg"))
         if isinstance(obj, Orbit):
             eccentricity = float(text("e"))
+            duration = optional_float("propagation_duration_s")
+            body = text("central_body")
             return Orbit(
                 a=float(text("a")), e=eccentricity, i=float(text("i")),
                 raan=float(text("raan")), argw=float(text("argw")), nu=float(text("nu")),
                 p=optional_float("p") if math.isclose(eccentricity, 1.0, abs_tol=1e-10) else None,
                 epoch=epoch_value("epoch"),
-                central_body=text("central_body"),
+                central_body=body,
+                propagation=(None if duration is None else Propagation(
+                    r0=[1.0, 0.0, 0.0], v0=[0.0, 1.0, 0.0],
+                    mu=BODY_MU_KM3_S2[body], duration_s=duration,
+                    step_s=float(text("propagation_step_s")),
+                    epoch=epoch_value("epoch"), central_body=body,
+                )),
             )
         if isinstance(obj, LaunchSite):
             return LaunchSite(
@@ -492,12 +580,42 @@ class TestGUI:
                 epoch=epoch_value("epoch"), central_body=text("central_body"),
             )
         if isinstance(obj, Transfer):
-            time_unit = text("time_unit")
+            if obj.method == "Lambert":
+                time_unit = text("time_unit")
+                duration_start = float(text("transfer_time_start")) * TRANSFER_TIME_UNITS_S[time_unit]
+                duration_end = float(text("transfer_time_end")) * TRANSFER_TIME_UNITS_S[time_unit]
+                duration = duration_start
+                number_entries = int(text("number_entries"))
+                propagate_target_orbit = bool(entries["propagate_target_orbit"].get())
+            else:
+                time_unit = obj.time_unit
+                duration = obj.transfer_time_s
+                duration_start = obj.transfer_time_start
+                duration_end = obj.transfer_time_end
+                number_entries = obj.number_entries
+                propagate_target_orbit = obj.propagate_target_orbit
+            if obj.method == "Bi-elliptic":
+                r_b_start = float(text("r_b_start"))
+                r_b_end = float(text("r_b_end"))
+                r_b_number_entries = int(text("r_b_number_entries"))
+            else:
+                r_b_start = obj.r_b_start
+                r_b_end = obj.r_b_end
+                r_b_number_entries = obj.r_b_number_entries
             return Transfer(
                 r_start=vector("r_start"), r_end=vector("r_end"),
-                transfer_time_s=(float(text("transfer_time")) * TRANSFER_TIME_UNITS_S[time_unit]),
+                transfer_time_s=duration,
+                transfer_time_start=duration_start,
+                transfer_time_end=duration_end,
+                number_entries=number_entries,
+                propagate_target_orbit=propagate_target_orbit,
+                method=obj.method,
+                r_b=r_b_start if obj.method == "Bi-elliptic" else obj.r_b,
+                r_b_start=r_b_start, r_b_end=r_b_end,
+                r_b_number_entries=r_b_number_entries,
                 time_unit=time_unit, mu=float(text("mu")),
-                direction=int(text("direction")), name=text("name"), epoch=epoch_value("epoch"),
+                direction=(int(text("direction")) if obj.method == "Lambert" else obj.direction),
+                name=text("name"), epoch=epoch_value("epoch"),
                 central_body=text("central_body"),
             )
         raise TypeError(f"No editor is available for {type(obj).__name__}")
@@ -514,11 +632,30 @@ class TestGUI:
             mu_entry.configure(state="readonly")
 
     @staticmethod
+    def _update_orbit_default_radius(event, entries, previous_body):
+        """Change the default semimajor axis when the selected body changes."""
+        new_body = event.widget.get()
+        old_body = previous_body[0]
+        axis_entry = entries.get("a")
+        if axis_entry is not None:
+            try:
+                current_axis = float(axis_entry.get())
+                old_default = BODY_DEFAULT_ORBIT_A_KM[old_body]
+                if math.isclose(current_axis, old_default, rel_tol=0.0, abs_tol=1e-6):
+                    axis_entry.delete(0, tk.END)
+                    axis_entry.insert(0, str(BODY_DEFAULT_ORBIT_A_KM[new_body]))
+            except (KeyError, ValueError):
+                pass
+        previous_body[0] = new_body
+
+    @staticmethod
     def _update_transfer_time_unit(event, entries, previous_unit):
         """Preserve the represented duration when its display unit changes."""
         new_unit = event.widget.get()
-        time_entry = entries.get("transfer_time")
-        if time_entry is not None:
+        for key in ("transfer_time_start", "transfer_time_end"):
+            time_entry = entries.get(key)
+            if time_entry is None:
+                continue
             try:
                 amount = float(time_entry.get())
                 seconds = amount * TRANSFER_TIME_UNITS_S[previous_unit[0]]
@@ -541,6 +678,12 @@ class TestGUI:
         self.output.configure(state=tk.NORMAL)
         self.output.insert(tk.END, message)
         self.output.see(tk.END)
+        self.output.configure(state=tk.DISABLED)
+
+    def clear_output(self):
+        """Remove all text from the output pane."""
+        self.output.configure(state=tk.NORMAL)
+        self.output.delete("1.0", tk.END)
         self.output.configure(state=tk.DISABLED)
 
     def run_transfer_gui(self, title, function):

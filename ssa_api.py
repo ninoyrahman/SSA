@@ -24,7 +24,7 @@ BODIES = {
 }
 
 
-def get_orbital_parameters(epoch, icrf=False):
+def get_orbital_parameters(epoch, icrf=False, body_names=None):
     """
     Retrieve osculating orbital elements for Earth, Mars and Moon
     from NASA/JPL Horizons.
@@ -47,7 +47,10 @@ def get_orbital_parameters(epoch, icrf=False):
 
     elements = {}
 
-    for name, body in BODIES.items():
+    selected_bodies = BODIES if body_names is None else {
+        name: BODIES[name] for name in body_names
+    }
+    for name, body in selected_bodies.items():
 
         if icrf:
             params = {
