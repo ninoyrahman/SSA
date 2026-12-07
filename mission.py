@@ -29,9 +29,8 @@ def _score_mission_candidate(mission, specs, values):
                     if time_unit not in TRANSFER_TIME_UNITS_S:
                         raise ValueError(f"time_unit must be one of: {', '.join(TRANSFER_TIME_UNITS_S)}")
                     seconds = float(candidate) * TRANSFER_TIME_UNITS_S[time_unit]
-                    obj.transfer_time_s = obj.transfer_time_start = obj.transfer_time_end = seconds
+                    obj.transfer_time_s = seconds
                     obj.time_unit = time_unit
-                    obj.number_entries = 1
                 else:
                     raise ValueError(f"unsupported Transfer optimization parameter: {parameter}")
             elif isinstance(obj, Orbit):
@@ -306,7 +305,7 @@ class Mission:
                 else:
                     end_state = self._state_for_transfer(
                         end_item, value, is_preceding=False,
-                        epoch=(value.epoch or datetime.now()) + timedelta(seconds=value.transfer_time_start),
+                        epoch=(value.epoch or datetime.now()) + timedelta(seconds=value.transfer_time_s),
                     )
                     end_position, end_velocity = end_state
                 value.apply_to(

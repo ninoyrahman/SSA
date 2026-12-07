@@ -230,9 +230,6 @@ class TestGUI:
             method=method,
             name=f"{method} transfer",
             r_b=20000.0 if method == "Bi-elliptic" else None,
-            r_b_start=20000.0 if method == "Bi-elliptic" else None,
-            r_b_end=100000.0 if method == "Bi-elliptic" else None,
-            r_b_number_entries=10,
             time_unit=("sec" if method == "Lambert" else "day (sidereal)"),
         )
 
@@ -501,17 +498,13 @@ class TestGUI:
             ]
             if obj.method == "Lambert":
                 fields.extend([
-                    field("transfer_time_start", "Start", obj.transfer_time_start / TRANSFER_TIME_UNITS_S[obj.time_unit]),
-                    field("transfer_time_end", "End", obj.transfer_time_end / TRANSFER_TIME_UNITS_S[obj.time_unit]),
-                    field("number_entries", "Number of entries", obj.number_entries),
+                    field("transfer_time_s", "Transfer time", obj.transfer_time_s / TRANSFER_TIME_UNITS_S[obj.time_unit]),
                     field("time_unit", "Transfer time unit", obj.time_unit),
                     field("propagate_target_orbit", "Propagate target orbit during transfer", obj.propagate_target_orbit),
                 ])
             if obj.method == "Bi-elliptic":
                 fields[2:2] = [
-                    field("r_b_start", "Bi-elliptic apoapsis minimum (km)", obj.r_b_start),
-                    field("r_b_end", "Bi-elliptic apoapsis maximum (km)", obj.r_b_end),
-                    field("r_b_number_entries", "Number of entries", obj.r_b_number_entries),
+                    field("r_b", "Bi-elliptic apoapsis (km)", obj.r_b),
                 ]
             fields.extend([
                 field("mu", "Gravitational parameter (km³/s²)", obj.mu),
@@ -583,37 +576,22 @@ class TestGUI:
         if isinstance(obj, Transfer):
             if obj.method == "Lambert":
                 time_unit = text("time_unit")
-                duration_start = float(text("transfer_time_start")) * TRANSFER_TIME_UNITS_S[time_unit]
-                duration_end = float(text("transfer_time_end")) * TRANSFER_TIME_UNITS_S[time_unit]
-                duration = duration_start
-                number_entries = int(text("number_entries"))
+                duration = float(text("transfer_time_s")) * TRANSFER_TIME_UNITS_S[time_unit]
                 propagate_target_orbit = bool(entries["propagate_target_orbit"].get())
             else:
                 time_unit = obj.time_unit
                 duration = obj.transfer_time_s
-                duration_start = obj.transfer_time_start
-                duration_end = obj.transfer_time_end
-                number_entries = obj.number_entries
                 propagate_target_orbit = obj.propagate_target_orbit
             if obj.method == "Bi-elliptic":
-                r_b_start = float(text("r_b_start"))
-                r_b_end = float(text("r_b_end"))
-                r_b_number_entries = int(text("r_b_number_entries"))
+                r_b = float(text("r_b"))
             else:
-                r_b_start = obj.r_b_start
-                r_b_end = obj.r_b_end
-                r_b_number_entries = obj.r_b_number_entries
+                r_b = obj.r_b
             return Transfer(
                 r_start=vector("r_start"), r_end=vector("r_end"),
                 transfer_time_s=duration,
-                transfer_time_start=duration_start,
-                transfer_time_end=duration_end,
-                number_entries=number_entries,
                 propagate_target_orbit=propagate_target_orbit,
                 method=obj.method,
-                r_b=r_b_start if obj.method == "Bi-elliptic" else obj.r_b,
-                r_b_start=r_b_start, r_b_end=r_b_end,
-                r_b_number_entries=r_b_number_entries,
+                r_b=r_b,
                 time_unit=time_unit, mu=float(text("mu")),
                 direction=(int(text("direction")) if obj.method == "Lambert" else obj.direction),
                 name=text("name"), epoch=epoch_value("epoch"),
@@ -653,7 +631,7 @@ class TestGUI:
     def _update_transfer_time_unit(event, entries, previous_unit):
         """Preserve the represented duration when its display unit changes."""
         new_unit = event.widget.get()
-        for key in ("transfer_time_start", "transfer_time_end"):
+        for key in ("transfer_time_s",):
             time_entry = entries.get(key)
             if time_entry is None:
                 continue
