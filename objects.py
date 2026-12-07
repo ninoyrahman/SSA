@@ -383,15 +383,9 @@ class Transfer:
     delta_v_departure: object | None = field(default=None, repr=False, compare=False)
     delta_v_arrival: object | None = field(default=None, repr=False, compare=False)
     solutions: list = field(default_factory=list, repr=False, compare=False)
-    transfer_time_start: float | None = None
-    transfer_time_end: float | None = None
-    number_entries: int = 1
     propagate_target_orbit: bool = False
     method: str = "Lambert"
     r_b: float | None = None
-    r_b_start: float | None = None
-    r_b_end: float | None = None
-    r_b_number_entries: int = 1
 
     def __post_init__(self):
         self.r_start = np.asarray(self.r_start, dtype=float)
@@ -401,11 +395,6 @@ class Transfer:
         if not np.all(np.isfinite(self.r_start)) or not np.all(np.isfinite(self.r_end)):
             raise ValueError("transfer positions must contain finite values")
         self.transfer_time_s = _positive_finite(self.transfer_time_s, "transfer_time_s")
-        self.transfer_time_start = self.transfer_time_s if self.transfer_time_start is None else _positive_finite(self.transfer_time_start, "transfer_time_start")
-        self.transfer_time_end = self.transfer_time_s if self.transfer_time_end is None else _positive_finite(self.transfer_time_end, "transfer_time_end")
-        if isinstance(self.number_entries, bool) or int(self.number_entries) != self.number_entries or self.number_entries < 1:
-            raise ValueError("number_entries must be a positive integer")
-        self.number_entries = int(self.number_entries)
         if not isinstance(self.propagate_target_orbit, (bool, np.bool_)):
             raise TypeError("propagate_target_orbit must be a boolean")
         self.propagate_target_orbit = bool(self.propagate_target_orbit)
@@ -414,19 +403,7 @@ class Transfer:
         if self.r_b is not None:
             self.r_b = _positive_finite(self.r_b, "r_b")
         if self.method == "Bi-elliptic":
-            default_r_b = self.r_b if self.r_b is not None else 20000.0
-            self.r_b_start = _positive_finite(
-                default_r_b if self.r_b_start is None else self.r_b_start, "r_b_start"
-            )
-            self.r_b_end = _positive_finite(
-                self.r_b_start if self.r_b_end is None else self.r_b_end, "r_b_end"
-            )
-            if self.r_b_end < self.r_b_start:
-                raise ValueError("r_b_end must be greater than or equal to r_b_start")
-            if isinstance(self.r_b_number_entries, bool) or int(self.r_b_number_entries) != self.r_b_number_entries or self.r_b_number_entries < 1:
-                raise ValueError("r_b_number_entries must be a positive integer")
-            self.r_b_number_entries = int(self.r_b_number_entries)
-            self.r_b = self.r_b_start
+            self.r_b = _positive_finite(20000.0 if self.r_b is None else self.r_b, "r_b")
         self.central_body = _validate_central_body(self.central_body)
         if self.time_unit not in TRANSFER_TIME_UNITS_S:
             raise ValueError(f"time_unit must be one of: {', '.join(TRANSFER_TIME_UNITS_S)}")
@@ -481,44 +458,47 @@ class Transfer:
                 raise ValueError("end_velocity must be a finite 3-vector")
 
         self.solutions = []
-        durations = np.linspace(self.transfer_time_start, self.transfer_time_end, self.number_entries)
-        selected = None
-        for duration in durations:
-            self.transfer_time_s = float(duration)
-            try:
-                candidate_end_position, candidate_end_velocity = (
-                    end_state_at_duration(float(duration))
-                    if end_state_at_duration is not None
-                    else (self.r_end, end_velocity)
-                )
-                candidate_end_position = np.asarray(candidate_end_position, dtype=float)
-                if candidate_end_position.shape != (3,) or not np.all(np.isfinite(candidate_end_position)):
-                    raise ValueError("end_position must be a finite 3-vector")
-                self.r_end = candidate_end_position
-                if candidate_end_velocity is not None:
-                    candidate_end_velocity = np.asarray(candidate_end_velocity, dtype=float)
-                    if candidate_end_velocity.shape != (3,) or not np.all(np.isfinite(candidate_end_velocity)):
-                        raise ValueError("end_velocity must be a finite 3-vector")
-                departure_velocity, arrival_velocity, converged = self.solve()
-                if not converged:
-                    raise RuntimeError("Lambert solver did not converge")
-                departure_velocity = np.asarray(departure_velocity, dtype=float)
-                arrival_velocity = np.asarray(arrival_velocity, dtype=float)
-                dv_departure = departure_velocity - start_velocity
-                dv_arrival = None if candidate_end_velocity is None else candidate_end_velocity - arrival_velocity
-                self.solutions.append({"transfer_time_s": float(duration), "delta_v_departure": dv_departure, "delta_v_arrival": dv_arrival, "error": None})
-                if selected is None:
-                    selected = (departure_velocity, arrival_velocity, dv_departure, dv_arrival, float(duration), candidate_end_position, candidate_end_velocity)
-            except Exception as exc:
-                self.solutions.append({"transfer_time_s": float(duration), "delta_v_departure": None, "delta_v_arrival": None, "error": str(exc)})
-        if selected is None:
-            self.transfer_time_s = float(durations[-1])
+        duration = self.transfer_time_s = float(self.transfer_time_s)
+        try:
+            candidate_end_position, candidate_end_velocity = (
+                end_state_at_duration(duration)
+                if end_state_at_duration is not None
+                else (self.r_end, end_velocity)
+            )
+            candidate_end_position = np.asarray(candidate_end_position, dtype=float)
+            if candidate_end_position.shape != (3,) or not np.all(np.isfinite(candidate_end_position)):
+                raise ValueError("end_position must be a finite 3-vector")
+            self.r_end = candidate_end_position
+            if candidate_end_velocity is not None:
+                candidate_end_velocity = np.asarray(candidate_end_velocity, dtype=float)
+                if candidate_end_velocity.shape != (3,) or not np.all(np.isfinite(candidate_end_velocity)):
+                    raise ValueError("end_velocity must be a finite 3-vector")
+            departure_velocity, arrival_velocity, converged = self.solve()
+            if not converged:
+                raise RuntimeError("Lambert solver did not converge")
+            self.v_departure = np.asarray(departure_velocity, dtype=float)
+            self.v_arrival = np.asarray(arrival_velocity, dtype=float)
+            self.delta_v_departure = self.v_departure - start_velocity
+            self.delta_v_arrival = (
+                None if candidate_end_velocity is None
+                else candidate_end_velocity - self.v_arrival
+            )
+            self.solutions.append({
+                "transfer_time_s": duration,
+                "delta_v_departure": self.delta_v_departure,
+                "delta_v_arrival": self.delta_v_arrival,
+                "error": None,
+            })
+        except Exception as exc:
+            self.solutions.append({
+                "transfer_time_s": duration,
+                "delta_v_departure": None,
+                "delta_v_arrival": None,
+                "error": str(exc),
+            })
             return self.r_start.copy(), self.r_end.copy(), None
-        self.v_departure, self.v_arrival, self.delta_v_departure, self.delta_v_arrival, self.transfer_time_s, self.r_end, selected_end_velocity = selected
-        self.v_departure = np.asarray(self.v_departure, dtype=float)
-        self.v_arrival = np.asarray(self.v_arrival, dtype=float)
         if self.delta_v_arrival is not None:
-            velocity_after_arrival = selected_end_velocity
+            velocity_after_arrival = candidate_end_velocity
         else:
             self.delta_v_arrival = None
             velocity_after_arrival = self.v_arrival
@@ -568,7 +548,7 @@ class Transfer:
         else:
             solutions = []
             best = None
-            for rb in np.linspace(self.r_b_start, self.r_b_end, self.r_b_number_entries):
+            for rb in (self.r_b,):
                 try:
                     if rb <= max(r1, r2):
                         raise ValueError("r_b must exceed both circular orbit radii")
