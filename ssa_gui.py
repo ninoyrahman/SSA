@@ -20,9 +20,10 @@ import test_util
 from lunar_transfer import lunar_transfer_gui
 from mars_transfer import mars_transfer_gui
 from objects import (
-    BODY_DEFAULT_ORBIT_A_KM, BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Mission, Orbit,
+    BODY_DEFAULT_ORBIT_A_KM, BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Orbit,
     Propagation, Satellite, Transfer,
 )
+from mission import Mission
 
 
 EARTH_MU_KM3_S2 = 398600.4418
