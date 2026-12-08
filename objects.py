@@ -546,54 +546,31 @@ class Transfer:
             dv_arrival = -tangent * dv2
             dv_intermediate = None
         else:
-            solutions = []
-            best = None
-            for rb in (self.r_b,):
-                try:
-                    if rb <= max(r1, r2):
-                        raise ValueError("r_b must exceed both circular orbit radii")
-                    (_a1, _a2, t1, t2, dv1, dv2, dv3, total) = bi_elliptic_transfer(
-                        r1, float(rb), r2, self.mu
-                    )
-                    duration = t1 + t2
-                    dv_departure = tangent * dv1
-                    dv_intermediate = -tangent * dv2
-                    dv_arrival = tangent * dv3
-                    candidate = {
-                        "transfer_time_s": duration,
-                        "delta_v_departure": dv_departure,
-                        "delta_v_intermediate": dv_intermediate,
-                        "delta_v_arrival": dv_arrival,
-                        "total_delta_v": total,
-                        "r_b": float(rb),
-                        "error": None,
-                    }
-                    solutions.append(candidate)
-                    if best is None or total < best[0]:
-                        speed1 = np.linalg.norm(v_start) + dv1
-                        speed2 = math.sqrt(self.mu / r2) - dv3
-                        best = (total, float(rb), duration, dv_departure,
-                                dv_intermediate, dv_arrival, tangent * speed1,
-                                tangent * speed2)
-                except (ValueError, RuntimeError) as exc:
-                    solutions.append({
-                        "transfer_time_s": 0.0,
-                        "delta_v_departure": None,
-                        "delta_v_intermediate": None,
-                        "delta_v_arrival": None,
-                        "r_b": float(rb),
-                        "error": str(exc),
-                    })
-            if best is None:
-                raise ValueError("no bi-elliptic apoapsis entry exceeds both circular orbit radii")
-            _total, self.r_b, duration, dv_departure, dv_intermediate, dv_arrival, self.v_departure, self.v_arrival = best
+            if self.r_b <= max(r1, r2):
+                raise ValueError("r_b must exceed both circular orbit radii")
+            (_a1, _a2, t1, t2, dv1, dv2, dv3, total) = bi_elliptic_transfer(
+                r1, self.r_b, r2, self.mu
+            )
+            duration = t1 + t2
+            dv_departure = tangent * dv1
+            dv_intermediate = -tangent * dv2
+            dv_arrival = tangent * dv3
+            speed1 = np.linalg.norm(v_start) + dv1
+            speed2 = math.sqrt(self.mu / r2) - dv3
+            self.v_departure = tangent * speed1
+            self.v_arrival = tangent * speed2
             self.r_end = radial * r2
-            self.solutions = solutions
+            self.solutions = [{
+                "transfer_time_s": duration,
+                "delta_v_departure": dv_departure,
+                "delta_v_intermediate": dv_intermediate,
+                "delta_v_arrival": dv_arrival,
+                "total_delta_v": total,
+                "r_b": self.r_b,
+                "error": None,
+            }]
 
-        if self.method == "Hohmann":
-            self.transfer_time_s = duration
-        else:
-            self.transfer_time_s = duration
+        self.transfer_time_s = duration
         self.delta_v_departure = dv_departure
         self.delta_v_arrival = dv_arrival
         self.r_start = np.asarray(r_start, dtype=float)
