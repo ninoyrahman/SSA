@@ -1,5 +1,3 @@
-<img width="751" height="589" alt="mars_transfer_2026-08-03_2029-07-23" src="https://github.com/user-attachments/assets/2a37bccb-a8f1-4a3f-af95-c637f442341a" />
-<img width="751" height="589" alt="mars_transfer_2009-07-03_2012-06-22_900" src="https://github.com/user-attachments/assets/c7b16c8f-7077-4777-833b-bd7cb510894b" />
 # Space Situational Awareness (SSA)
 
 Python utilities for orbital mechanics, spacecraft maneuvers, two-body propagation, and visualizing example trajectories. Numerical examples and regression checks are based on Vallado's *Fundamentals of Astrodynamics and Applications*.
@@ -17,6 +15,9 @@ Python utilities for orbital mechanics, spacecraft maneuvers, two-body propagati
 - Explore interactive propagation examples for inclined orbits, combined inclination and RAAN changes, Hohmann and bi-elliptic transfers, and minimum-cost plane changes.
 - Run the Util, Maneuvers, Orbit Determination, and Propagate example suites from a Tkinter test runner, or preview an existing image or GIF in the runner.
 - Launch lunar and Mars transfer optimization workflows from the runner's Optimize menu.
+
+<img width="751" height="589" alt="mars_transfer_2026-08-03_2029-07-23" src="https://github.com/user-attachments/assets/2a37bccb-a8f1-4a3f-af95-c637f442341a" />
+<img width="751" height="589" alt="mars_transfer_2009-07-03_2012-06-22_900" src="https://github.com/user-attachments/assets/c7b16c8f-7077-4777-833b-bd7cb510894b" />
 
 ## Project modules
 
