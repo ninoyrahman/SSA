@@ -61,14 +61,14 @@ def _positive_finite(value, label):
 
 @lru_cache(maxsize=512)
 def _planetary_elements_at(epoch_text):
-    """Get current Earth and Mars osculating elements from JPL Horizons."""
-    return get_orbital_parameters(epoch_text, body_names=("Earth", "Mars"))
+    """Get Earth, Mars, and Moon osculating elements from JPL Horizons."""
+    return get_orbital_parameters(epoch_text, body_names=("Earth", "Mars", "Moon"))
 
 
 @lru_cache(maxsize=1024)
 def _heliocentric_state(body, epoch_text):
-    """Return an Earth or Mars Sun-centered state in the Horizons ecliptic frame."""
-    if body not in ("Earth", "Mars"):
+    """Return a body's state relative to the Sun in the Horizons frame."""
+    if body not in ("Earth", "Mars", "Moon"):
         raise ValueError(f"heliocentric conversion is not available for {body}")
     elements = _planetary_elements_at(epoch_text)[body]
     a = elements["semi_major_axis_km"]
@@ -79,11 +79,33 @@ def _heliocentric_state(body, epoch_text):
     nu = elements["true_anomaly_deg"]
     if any(value is None for value in (a, e, inc, raan, argp, nu)):
         raise ValueError(f"JPL Horizons returned incomplete orbital elements for {body}")
+    center = elements["central_body"]
+    center_mu = BODY_MU_KM3_S2[center]
     r, v = util.coe_to_rv(
         p=a * (1 - e**2), e=e, inc=math.radians(inc), raan=math.radians(raan),
-        argp=math.radians(argp), nu=math.radians(nu), mu=SUN_MU_KM3_S2,
+        argp=math.radians(argp), nu=math.radians(nu), mu=center_mu,
     )
+    if center != "Sun":
+        center_r, center_v = _heliocentric_state(center, epoch_text)
+        r, v = center_r + r, center_v + v
     return tuple(np.asarray(r, dtype=float)), tuple(np.asarray(v, dtype=float))
+
+
+def _center_state_in_frame(body, frame, epoch):
+    """Return the state of ``body`` relative to ``frame`` at ``epoch``."""
+    if body == frame:
+        return np.zeros(3), np.zeros(3)
+    if body == "Sun":
+        body_state = (np.zeros(3), np.zeros(3))
+    else:
+        body_state = _heliocentric_state(body, _epoch_text(epoch))
+    if frame == "Sun":
+        return tuple(np.asarray(x, dtype=float) for x in body_state)
+    if frame not in ("Earth", "Mars", "Moon"):
+        raise ValueError(f"unsupported reference central body: {frame}")
+    frame_state = _heliocentric_state(frame, _epoch_text(epoch))
+    return tuple(np.asarray(x, dtype=float) - np.asarray(y, dtype=float)
+                 for x, y in zip(body_state, frame_state))
 
 
 def _epoch_text(epoch):

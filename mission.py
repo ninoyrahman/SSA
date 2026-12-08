@@ -3,11 +3,13 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import count
+import math
 
 from objects import (
     BODY_MU_KM3_S2, LaunchSite, Orbit, Propagation,
-    Satellite, Transfer, _convert_body_state,
+    Satellite, Transfer, _center_state_in_frame, _convert_body_state,
 )
+import util
 
 @dataclass(eq=False)
 class MissionItem:
@@ -164,35 +166,35 @@ class Mission:
                     value.apply_circular_transfer(satellite, start_orbit, target_orbit)
                     results.append((item, satellite))
                     continue
+                transfer_epoch = value.epoch or datetime.now()
                 start_state = self._state_for_transfer(
                     self.items[index - 1].value, value, is_preceding=True,
-                    epoch=value.epoch,
+                    epoch=transfer_epoch,
                 )
                 end_item = self.items[index + 1].value
-                dynamic_solar_endpoint = (
-                    value.central_body == "Sun"
-                    and getattr(end_item, "central_body", None) != "Sun"
-                )
-                end_state_at_duration = None
-                if dynamic_solar_endpoint:
-                    transfer_epoch = value.epoch or datetime.now()
-                    end_state_at_duration = lambda duration, target=end_item, transfer=value, start=transfer_epoch: self._state_for_transfer(
-                        target, transfer, is_preceding=False,
-                        epoch=start + timedelta(seconds=duration),
+                if isinstance(end_item, Orbit):
+                    end_state = self._target_orbit_state(
+                        end_item, value, transfer_epoch,
+                        propagate=value.propagate_target_orbit,
                     )
-                    end_position = end_velocity = None
+                    end_position, end_velocity, target_r, target_v = end_state
                 else:
                     end_state = self._state_for_transfer(
                         end_item, value, is_preceding=False,
-                        epoch=(value.epoch or datetime.now()) + timedelta(seconds=value.transfer_time_s),
+                        epoch=transfer_epoch,
                     )
                     end_position, end_velocity = end_state
-                value.apply_to(
+                transfer_result = value.apply_to(
                     satellite,
                     start_position=start_state[0], end_position=end_position,
                     start_velocity=start_state[1], end_velocity=end_velocity,
-                    end_state_at_duration=end_state_at_duration,
                 )
+                if (isinstance(end_item, Orbit) and value.propagate_target_orbit
+                        and transfer_result[2] is not None):
+                    self._advance_orbit(
+                        end_item, target_r, target_v,
+                        arrival_epoch=transfer_epoch + timedelta(seconds=value.transfer_time_s),
+                    )
                 results.append((item, satellite))
             elif isinstance(value, Propagation):
                 if satellite is None:
@@ -212,15 +214,16 @@ class Mission:
     def _state_for_transfer(item, transfer, *, is_preceding, epoch=None):
         if isinstance(item, LaunchSite):
             r, v = item.state(epoch=epoch or transfer.epoch)
-            return _convert_body_state("Earth", r, v, transfer.central_body, epoch or transfer.epoch)
+            center_r, center_v = _center_state_in_frame(
+                "Earth", transfer.central_body, epoch or transfer.epoch
+            )
+            return center_r + r, center_v + v
         if isinstance(item, Orbit):
-            if is_preceding:
-                r, v = item.state()
-            elif transfer.propagate_target_orbit:
-                r, v = item.propagate()
-            else:
-                r, v = item.state()
-            return _convert_body_state(item.central_body, r, v, transfer.central_body, epoch or transfer.epoch)
+            r, v = item.state()
+            center_r, center_v = _center_state_in_frame(
+                item.central_body, transfer.central_body, epoch or transfer.epoch
+            )
+            return center_r + r, center_v + v
         if isinstance(item, Propagation):
             if item.central_body != transfer.central_body:
                 raise ValueError("transfer and connected propagation must use the same central body")
@@ -248,8 +251,41 @@ class Mission:
             if item.orbit is None:
                 raise ValueError("transfer endpoint satellite must have an orbit")
             r, v = item.state()
-            return _convert_body_state(
-                item.orbit.central_body, r, v, transfer.central_body,
+            center_r, center_v = _center_state_in_frame(
+                item.orbit.central_body, transfer.central_body,
                 epoch or item.epoch or transfer.epoch,
             )
+            return center_r + r, center_v + v
         raise TypeError(f"{type(item).__name__} cannot provide a transfer endpoint")
+
+    @staticmethod
+    def _target_orbit_state(orbit, transfer, epoch, *, propagate):
+        """Return the target orbit state expressed in the transfer frame."""
+        r, v = orbit.state()
+        center_r, center_v = _center_state_in_frame(
+            orbit.central_body, transfer.central_body, epoch
+        )
+        if propagate:
+            duration = transfer.transfer_time_s
+            if orbit.central_body != transfer.central_body:
+                center_r, center_v = util.kepler_universal(
+                    center_r, center_v, duration, transfer.mu
+                )
+            r, v = util.kepler_universal(
+                r, v, duration, BODY_MU_KM3_S2[orbit.central_body]
+            )
+        return center_r + r, center_v + v, r, v
+
+    @staticmethod
+    def _advance_orbit(orbit, r, v, *, arrival_epoch):
+        """Update the target orbit to its propagated arrival state."""
+        mu = BODY_MU_KM3_S2[orbit.central_body]
+        a, p, e, inc, raan, argw, nu = util.rv_to_coe(r, v, mu)
+        orbit.a = 0.0 if not math.isfinite(a) else a
+        orbit.p = p
+        orbit.e = e
+        orbit.i, orbit.raan, orbit.argw, orbit.nu = map(
+            math.degrees, (inc, raan, argw, nu)
+        )
+        orbit.epoch = arrival_epoch
+        orbit._propagation_applied = True
