@@ -354,7 +354,6 @@ class MissionOptimizationGUI:
 
     def _save_result_csv(self, best_result, path, evaluations):
         """Append one CSV row for every parameter combination evaluated."""
-        run_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         parameter_keys = []
         for evaluation in evaluations:
             for key in evaluation["parameters"]:
@@ -365,7 +364,7 @@ class MissionOptimizationGUI:
             for key in parameter_keys
         }
         transfer_items = [item for item in self.mission.items if isinstance(item.value, Transfer)]
-        fieldnames = ["Run time", "Evaluation", "Status"]
+        fieldnames = ["Status"]
         fieldnames.extend(parameter_columns.values())
         for item in transfer_items:
             fieldnames.extend((
@@ -376,11 +375,9 @@ class MissionOptimizationGUI:
             ))
         fieldnames.append("Total mission Δv (km/s)")
         rows = []
-        for index, evaluation in enumerate(evaluations, 1):
+        for evaluation in evaluations:
             result = evaluation["result"]
             row = {
-                "Run time": run_time,
-                "Evaluation": index,
                 "Status": "feasible" if result is not None else "infeasible",
             }
             for key, value in evaluation["parameters"].items():
