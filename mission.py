@@ -1,97 +1,13 @@
-"""Mission sequence orchestration and grid optimization."""
+"""Mission sequence orchestration."""
 
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from itertools import count, product
-from multiprocessing import Pool, cpu_count
-import math
-
-import numpy as np
+from itertools import count
 
 from objects import (
-    BODY_MU_KM3_S2, TRANSFER_TIME_UNITS_S, LaunchSite, Orbit, Propagation,
+    BODY_MU_KM3_S2, LaunchSite, Orbit, Propagation,
     Satellite, Transfer, _convert_body_state,
 )
-
-
-def _score_mission_candidate(mission, specs, values):
-    """Run one optimization candidate and return its total Lambert Δv."""
-    try:
-        candidate_mission = deepcopy(mission)
-        chosen = []
-        for (item_index, parameter, _candidates, time_unit), candidate in zip(specs, values):
-            obj = candidate_mission.items[item_index].value
-            if isinstance(obj, Transfer):
-                if parameter == "Epoch":
-                    obj.epoch = candidate
-                elif parameter == "Transfer time":
-                    if time_unit not in TRANSFER_TIME_UNITS_S:
-                        raise ValueError(f"time_unit must be one of: {', '.join(TRANSFER_TIME_UNITS_S)}")
-                    seconds = float(candidate) * TRANSFER_TIME_UNITS_S[time_unit]
-                    obj.transfer_time_s = seconds
-                    obj.time_unit = time_unit
-                else:
-                    raise ValueError(f"unsupported Transfer optimization parameter: {parameter}")
-            elif isinstance(obj, Orbit):
-                if parameter not in ("a", "e", "i", "raan", "argw", "nu"):
-                    raise ValueError(f"unsupported Orbit optimization parameter: {parameter}")
-                setattr(obj, parameter, float(candidate))
-                if parameter in ("a", "e"):
-                    if math.isclose(obj.e, 1.0, abs_tol=1e-10):
-                        raise ValueError("Optimizing a/e through parabolic eccentricity requires an explicit p value")
-                    obj.p = obj.a * (1.0 - obj.e**2)
-                    if obj.p <= 0:
-                        raise ValueError("Orbit parameter combination produces a nonpositive semi-latus rectum")
-            else:
-                raise ValueError("optimization parameters must target an Orbit or Transfer")
-            shown_value = f"{candidate:g} {time_unit}" if parameter == "Transfer time" else candidate
-            chosen.append((candidate_mission.items[item_index].label, parameter, shown_value))
-
-        candidate_mission.run()
-    except (TypeError, ValueError, RuntimeError, OverflowError):
-        return None
-
-    transfer_totals = []
-    for mission_item in candidate_mission.items:
-        transfer = mission_item.value
-        if not isinstance(transfer, Transfer) or transfer.method != "Lambert":
-            continue
-        valid_totals = [
-            float(np.linalg.norm(solution["delta_v_departure"])
-                  + np.linalg.norm(solution["delta_v_arrival"]))
-            for solution in transfer.solutions
-            if solution["error"] is None
-            and solution["delta_v_departure"] is not None
-            and solution["delta_v_arrival"] is not None
-        ]
-        if not valid_totals:
-            return None
-        transfer_totals.append(min(valid_totals))
-    if not transfer_totals:
-        return None
-    return sum(transfer_totals), [
-        (name, f"{parameter} = {value}") for name, parameter, value in chosen
-    ]
-
-
-def _optimize_mission_epoch_group(mission, specs, epoch_positions, epoch_values):
-    """Evaluate all non-epoch values for one fixed epoch combination."""
-    other_positions = [index for index in range(len(specs)) if index not in epoch_positions]
-    other_ranges = [specs[index][2] for index in other_positions]
-    best = None
-    evaluated = 0
-    for other_values in product(*other_ranges):
-        evaluated += 1
-        values = [None] * len(specs)
-        for index, value in zip(epoch_positions, epoch_values):
-            values[index] = value
-        for index, value in zip(other_positions, other_values):
-            values[index] = value
-        result = _score_mission_candidate(mission, specs, values)
-        if result is not None and (best is None or result[0] < best["total"]):
-            best = {"total": result[0], "parameters": result[1]}
-    return best, evaluated
 
 @dataclass(eq=False)
 class MissionItem:
@@ -209,43 +125,6 @@ class Mission:
             elif isinstance(value, (Orbit, Transfer, Propagation)) and active_satellite is not None:
                 value.satellite = active_satellite
                 active_satellite.connected_objects.append(value)
-
-    def optimize_mission(self, specs):
-        """Grid-search mission parameters and minimize total Lambert Δv.
-
-        Each spec is ``(item_index, parameter, values, time_unit)``. Transfer
-        times are supplied in ``time_unit``; epoch values are datetimes.
-        When epochs are among the optimized parameters, independent epoch
-        combinations are evaluated in parallel.
-        """
-        epoch_positions = [
-            index for index, spec in enumerate(specs) if spec[1] == "Epoch"
-        ]
-        evaluated = 0
-        if epoch_positions:
-            epoch_combinations = product(*(specs[index][2] for index in epoch_positions))
-            args = [
-                (self, specs, epoch_positions, epoch_values)
-                for epoch_values in epoch_combinations
-            ]
-            if len(args) > 1:
-                with Pool(min(cpu_count(), len(args))) as pool:
-                    results = pool.starmap(_optimize_mission_epoch_group, args)
-            else:
-                results = [_optimize_mission_epoch_group(*args[0])]
-        else:
-            results = [_optimize_mission_epoch_group(
-                self, specs, [], (),
-            )]
-
-        best = None
-        for group_best, group_evaluated in results:
-            evaluated += group_evaluated
-            if group_best is not None and (best is None or group_best["total"] < best["total"]):
-                best = group_best
-        if best is not None:
-            best["evaluated"] = evaluated
-        return best
 
     def run(self):
         """Execute connected orbit, transfer, and propagation steps in order."""
