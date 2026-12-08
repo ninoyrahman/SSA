@@ -24,6 +24,7 @@ from objects import (
     Propagation, Satellite, Transfer,
 )
 from mission import Mission
+from opt_mission_gui import MissionOptimizationGUI
 
 
 EARTH_MU_KM3_S2 = 398600.4418
@@ -146,6 +147,9 @@ class TestGUI:
         ).pack(side=tk.LEFT, anchor=tk.W)
         ttk.Button(
             mission_controls, text="Run mission", command=self.run_mission
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(
+            mission_controls, text="Optimize mission", command=self.optimize_mission
         ).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Button(
             mission_controls, text="Move up", command=lambda: self.move_selected_mission_object(-1)
@@ -281,6 +285,23 @@ class TestGUI:
         self.mission_list.delete(0, tk.END)
         for row, item in enumerate(self.mission.items, start=1):
             self.mission_list.insert(row - 1, f"{row}. {item.label} — {item.value!r}")
+
+    def optimize_mission(self):
+        """Open the optimizer for the mission currently shown in this tab."""
+        if not self.mission.items:
+            messagebox.showinfo("Optimize mission", "Add mission objects before optimizing.", parent=self.root)
+            return
+        MissionOptimizationGUI(self.root, self.mission, on_result=self._show_optimization_result)
+
+    def _show_optimization_result(self, result):
+        self._write_output(f"\n> Mission optimization\nBest total Δv: {result.total_dv:.6g} km/s\n")
+        for (item_id, name), value in result.parameters.items():
+            item = self.mission.get(item_id)
+            self._write_output(f"{item.label} / {name}: {value}\n")
+        for item_id, maneuvers in result.maneuver_delta_v.items():
+            item = self.mission.get(item_id)
+            self._write_output(f"{item.label}: " + ", ".join(f"{name}={value:.6g} km/s" for name, value in maneuvers.items()) + "\n")
+        self.output_tabs.select(1)
 
     def run_mission(self):
         """Execute the mission sequence and refresh updated object parameters."""
