@@ -1,5 +1,6 @@
 import numpy as np
 from datetime import datetime, timedelta
+from pathlib import Path
 import pandas as pd
 
 import tkinter as tk
@@ -9,7 +10,7 @@ from multiprocessing import Pool, cpu_count
 
 import util as ut
 import util_orbit_det as utd
-from ssa_api import orbital_data
+from ssa_api import get_orbital_parameters
 from util_orbit_det import object
 
 EARTH_RADIUS_KM = 6378.137
@@ -64,31 +65,56 @@ def _normalize_direction(tm):
     return value
     
         
+PLANETS = ("Venus", "Mars", "Jupiter", "Saturn")
+
+
 class mars_transfer():
     
-    def __init__(self, epoch, delta_t, root=None, extended_output=False, parallel=False):
+    def __init__(self, epoch, delta_t, root=None, extended_output=False, parallel=False, destination="Mars"):
+        if destination not in PLANETS:
+            raise ValueError(f"destination must be one of: {', '.join(PLANETS)}")
+        self.destination = destination
         self.parallel = parallel
         self.extended_output = extended_output
+        self.epoch = _epoch_sequence(epoch)
+        epoch_start = self.epoch[0].strftime("%Y-%m-%d")
+        epoch_end = self.epoch[-1].strftime("%Y-%m-%d")
+        transfer_days = np.asarray(delta_t, dtype=float) / SIDEREAL_DAY_S
+        transfer_start = f"{np.min(transfer_days):g}"
+        transfer_end = f"{np.max(transfer_days):g}"
+        self.csv_stem = (
+            f"{destination.lower()}_transfer_{epoch_start}-{epoch_end}_"
+            f"{transfer_start}-{transfer_end}"
+        )
         self.csv_path = filedialog.asksaveasfilename(
                         parent=root,
-                        title="Save Mars transfer results",
+                        title=f"Save Earth-to-{destination} transfer results",
+                        initialfile=f"{self.csv_stem}.csv",
                         defaultextension=".csv",
                         filetypes=(("CSV file", "*.csv"), ("All files", "*.*")),
                     )      
-        self.epoch = _epoch_sequence(epoch)
         self.sat = []
-        self.mars = []
+        self.target = []
         for epoch_value in self.epoch:
-            elements = orbital_data(epoch=epoch_value.strftime("%Y-%m-%d %H:%M:%S"))
-            a_earth, e_earth, i_earth, raan_earth, omega_earth, nu_earth = elements[:6]
-            a_mars, e_mars, i_mars, raan_mars, omega_mars, nu_mars = elements[6:12]
+            elements = get_orbital_parameters(
+                epoch=epoch_value.strftime("%Y-%m-%d %H:%M:%S"),
+                body_names=("Earth", destination),
+            )
+            earth = elements["Earth"]
+            target = elements[destination]
+            a_earth, e_earth, i_earth, raan_earth, omega_earth, nu_earth = (
+                earth[key] for key in ("semi_major_axis_km", "eccentricity", "inclination_deg", "raan_deg", "argument_of_periapsis_deg", "true_anomaly_deg")
+            )
+            a_target, e_target, i_target, raan_target, omega_target, nu_target = (
+                target[key] for key in ("semi_major_axis_km", "eccentricity", "inclination_deg", "raan_deg", "argument_of_periapsis_deg", "true_anomaly_deg")
+            )
             self.sat.append(object(a=a_earth, e=e_earth, i=i_earth, raan=raan_earth, argw=omega_earth, nu=nu_earth))
-            self.mars.append(object(a=a_mars, e=e_mars, i=i_mars, raan=raan_mars, argw=omega_mars, nu=nu_mars))
+            self.target.append(object(a=a_target, e=e_target, i=i_target, raan=raan_target, argw=omega_target, nu=nu_target))
 
         self.set_delta_t(delta_t)
         if self.extended_output:
-            self.df = pd.DataFrame(columns=['epoch', 'transfer time (year)', 'a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)', 
-                                    'a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)', 'dv0 (km/s)', 'dv (km/s)', 'theta (deg)'])
+            self.df = pd.DataFrame(columns=['epoch', 'transfer time (year)', 'a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)',
+                                    f'a_{destination.lower()} (km)', f'e_{destination.lower()}', f'i_{destination.lower()} (deg)', f'raan_{destination.lower()} (deg)', f'argw_{destination.lower()} (deg)', f'nu_{destination.lower()} (deg)', 'dv0 (km/s)', 'dv (km/s)', 'theta (deg)'])
         else:
             self.df = pd.DataFrame(columns=['epoch', 'transfer time (year)', 'dv0 (km/s)', 'dv (km/s)', 'theta (deg)'])
         X, Y = np.meshgrid(delta_t / (365 * 24 * 3600), [epoch_value.strftime("%Y-%m-%d %H:%M:%S") for epoch_value in self.epoch])
@@ -129,7 +155,7 @@ class mars_transfer():
         dv = np.zeros_like(dv0)
         theta = np.zeros((len(self.epoch), self.delta_t.size), dtype=np.float64)
 
-        args = [(i, satellite, mars, tm, battin) for i, (satellite, mars) in enumerate(zip(self.sat, self.mars))]
+        args = [(i, satellite, target, tm, battin) for i, (satellite, target) in enumerate(zip(self.sat, self.target))]
         if self.parallel and len(args) > 1:
             num_cpu = min(cpu_count(), len(args))
             with Pool(num_cpu) as pool:
@@ -145,16 +171,22 @@ class mars_transfer():
 
             if self.extended_output:
                 for j, values in enumerate(df_ep):
-                    self.df.loc[i * self.delta_t.size + j, ['a_mars (km)', 'e_mars', 'i_mars (deg)', 'raan_mars (deg)', 'argw_mars (deg)', 'nu_mars (deg)', 
+                    self.df.loc[i * self.delta_t.size + j, [f'a_{self.destination.lower()} (km)', f'e_{self.destination.lower()}', f'i_{self.destination.lower()} (deg)', f'raan_{self.destination.lower()} (deg)', f'argw_{self.destination.lower()} (deg)', f'nu_{self.destination.lower()} (deg)',
                         'a_sat (km)', 'e_sat', 'i_sat (deg)', 'raan_sat (deg)', 'argw_sat (deg)', 'nu_sat (deg)']] = values
     
         self.df['dv0 (km/s)'] = np.linalg.norm(dv0, axis=-1).ravel()
         self.df['dv (km/s)'] = np.linalg.norm(dv, axis=-1).ravel()
         self.df['theta (deg)'] = theta.ravel()
+        if not self.csv_path:
+            return dv0, dv, theta
         if tm == +1:
-            filename = self.csv_path.replace('.csv', '_short.csv')
+            direction = "short"
         elif tm == -1:
-            filename = self.csv_path.replace('.csv', '_long.csv')
+            direction = "long"
+        else:
+            raise ValueError("tm must be +1 (short) or -1 (long).")
+        selected_path = Path(self.csv_path)
+        filename = selected_path.with_name(f"{selected_path.stem}_{direction}.csv")
         self.df.to_csv(filename, index=False)
         return dv0, dv, theta
 
@@ -165,8 +197,9 @@ def mars_transfer_gui(
     vrange=(1, 500, 500),
     battin: bool = False,
     root=None,
+    destination="Mars",
 ):
-    """Configure and run an Earth-to-Mars transfer time sweep in a GUI.
+    """Configure and run an Earth-to-planet transfer time sweep in a GUI.
 
     ``vrange`` is ``(minimum, maximum, number_of_points)`` transfer durations
     in sidereal days.
@@ -176,7 +209,7 @@ def mars_transfer_gui(
     the resulting contour plot.
     """
 
-    def run_transfer(epoch_value, range_value, direction, use_battin, extended_output, use_parallel):
+    def run_transfer(epoch_value, range_value, direction, use_battin, extended_output, use_parallel, target_body):
         if isinstance(epoch_value, str) and "," in epoch_value:
             parsed_epoch = [item.strip() for item in epoch_value.split(",") if item.strip()]
         else:
@@ -191,24 +224,25 @@ def mars_transfer_gui(
         transfer = mars_transfer(
             epoch=parsed_epoch,
             delta_t=dt_days * SIDEREAL_DAY_S,
-            root=root,
+            root=window,
             extended_output=extended_output,
             parallel=use_parallel,
+            destination=target_body,
         )
         directions = (1, -1) if direction == "both" else (direction,)
         print("Transfer direction:", "Both (+1 and -1)" if direction == "both" else ("Short (+1)" if direction == 1 else "Long (-1)"))
         print("Use Battin method:", use_battin)
         print("Transfer durations (sidereal days):", dt_days)
-        for epoch_item, satellite, mars in zip(transfer.epoch, transfer.sat, transfer.mars):
+        for epoch_item, satellite, target in zip(transfer.epoch, transfer.sat, transfer.target):
             print(f"Orbital parameters at {epoch_item.isoformat(sep=' ')}:")
             print("  Earth (a, e, i, raan, argw, nu):", satellite.get_param())
-            print("  Mars (a, e, i, raan, argw, nu):", mars.get_param())
+            print(f"  {target_body} (a, e, i, raan, argw, nu):", target.get_param())
         results = {
             "short" if direction_value == 1 else "long":
                 transfer.optimize(tm=direction_value, battin=use_battin)
             for direction_value in directions
         }
-        result = results["short"] if direction != "both" else results
+        result = results["short" if direction == 1 else "long"] if direction != "both" else results
         return result, dt_days, transfer.epoch
 
     if epoch is None:
@@ -229,7 +263,7 @@ def mars_transfer_gui(
     own_root = root is None
     window_root = tk.Tk() if own_root else root
     window = tk.Toplevel(window_root) if not own_root else window_root
-    window.title("Mars transfer")
+    window.title("Planetary transfer")
     window.resizable(False, False)
 
     body = Frame(window, padding=12)
@@ -270,19 +304,25 @@ def mars_transfer_gui(
         width=21,
     ).grid(row=4, column=1, sticky="ew", pady=2)
 
+    Label(body, text="Destination planet").grid(row=5, column=0, sticky="w", padx=(0, 10), pady=2)
+    destination_var = tk.StringVar(value=destination)
+    Combobox(body, textvariable=destination_var, values=PLANETS, state="readonly", width=21).grid(
+        row=5, column=1, sticky="ew", pady=2
+    )
+
     battin_var = tk.BooleanVar(value=bool(battin))
     Checkbutton(body, text="Use Battin method", variable=battin_var).grid(
-        row=5, column=0, columnspan=2, sticky="w", pady=2
+        row=6, column=0, columnspan=2, sticky="w", pady=2
     )
 
     extended_output_var = tk.BooleanVar(value=False)
     Checkbutton(body, text="Extended output", variable=extended_output_var).grid(
-        row=6, column=0, columnspan=2, sticky="w", pady=2
+        row=7, column=0, columnspan=2, sticky="w", pady=2
     )
 
     parallel_var = tk.BooleanVar(value=False)
     Checkbutton(body, text="Parallel computing", variable=parallel_var).grid(
-        row=7, column=0, columnspan=2, sticky="w", pady=2
+        row=8, column=0, columnspan=2, sticky="w", pady=2
     )
 
     result = {"value": None}
@@ -308,6 +348,7 @@ def mars_transfer_gui(
                 battin_var.get(),
                 extended_output_var.get(),
                 parallel_var.get(),
+                destination_var.get(),
             )
             result_groups = (
                 result["value"] if isinstance(result["value"], dict)
@@ -329,7 +370,7 @@ def mars_transfer_gui(
         except Exception as exc:
             messagebox.showerror("Invalid transfer settings", str(exc), parent=window)
 
-    Button(body, text="Optimize", command=submit).grid(row=8, column=0, columnspan=2, pady=(10, 0))
+    Button(body, text="Optimize", command=submit).grid(row=9, column=0, columnspan=2, pady=(10, 0))
     window.protocol("WM_DELETE_WINDOW", window.destroy)
     if own_root:
         window.mainloop()

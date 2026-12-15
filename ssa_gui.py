@@ -91,8 +91,8 @@ class TestGUI:
             command=lambda: self.run_transfer_gui("Lunar transfer", lunar_transfer_gui),
         )
         optimize_menu.add_command(
-            label="mars_transfer",
-            command=lambda: self.run_transfer_gui("Mars transfer", mars_transfer_gui),
+            label="Planetary transfer",
+            command=lambda: self.run_transfer_gui("Planetary transfer", mars_transfer_gui),
         )
         menu_bar.add_cascade(label="Optimize", menu=optimize_menu)
 
