@@ -11,8 +11,23 @@ BODIES = {
         "center": "500@10",
         "center_name": "Sun"
     },
+    "Venus": {
+        "id": "299",
+        "center": "500@10",
+        "center_name": "Sun"
+    },
     "Mars": {
         "id": "499",
+        "center": "500@10",
+        "center_name": "Sun"
+    },
+    "Jupiter": {
+        "id": "599",
+        "center": "500@10",
+        "center_name": "Sun"
+    },
+    "Saturn": {
+        "id": "699",
         "center": "500@10",
         "center_name": "Sun"
     },
@@ -26,7 +41,7 @@ BODIES = {
 
 def get_orbital_parameters(epoch, icrf=False, body_names=None):
     """
-    Retrieve osculating orbital elements for Earth, Mars and Moon
+    Retrieve osculating orbital elements for supported planets and the Moon
     from NASA/JPL Horizons.
 
     Parameters
@@ -37,7 +52,7 @@ def get_orbital_parameters(epoch, icrf=False, body_names=None):
     Returns
     -------
     dict
-        Orbital elements for Earth, Mars and Moon.
+        Orbital elements for the selected supported bodies.
 
     Reference plane: Ecliptic
     Reference system: ICRF
